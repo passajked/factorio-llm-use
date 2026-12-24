@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.104
+Date: 2026-12-24
+  Bugfixes:
+    - The AI character can leave a platform in a cargo pod.
+    - A starter pack that the game launches by itself is reported as launched.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.103
 Date: 2026-12-24
   Features:

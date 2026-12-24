@@ -36,19 +36,19 @@ def check_space(mcp, lua, check):
         return next(p for p in status()["platforms"] if p["name"] == SHIP)
 
     def ready():
-        # Fill in the parts; the rocket itself is still built and raised by the engine.
-        lua(f"""local s=game.get_entity_by_unit_number({silo["unit_number"]})
-or game.surfaces.nauvis.find_entity('rocket-silo',{{{silo["x"]},{silo["y"]}}})
+        """Skip making the parts; the engine still builds and raises the rocket itself."""
+
+        def read():
+            lua(f"""local at={{{silo["x"]},{silo["y"]}}}
+local s=game.surfaces.nauvis.find_entity('rocket-silo',at)
 if s.rocket_silo_status==defines.rocket_silo_status.building_rocket then
 s.rocket_parts=s.prototype.rocket_parts_required end rcon.print('{{}}')""")
-        return mcp.tool(
-            "wait_for",
-            condition="rocket_ready",
-            name="rocket-silo",
-            position={"x": silo["x"], "y": silo["y"]},
-            surface="nauvis",
-            timeout_seconds=20,
-        )
+            found = status()["silos"]
+            return next(x for x in found if x["unit_number"] == silo["unit_number"])
+
+        wait(read, lambda s: s["ready"], 90, "a rocket")
+        done = mcp.tool("wait_for", condition="rocket_ready", timeout_seconds=5, **where)
+        assert done["reason"] == "done", done
 
     where = {}
 
@@ -86,19 +86,17 @@ rcon.print('{{}}')""")
     def first_platform():
         made = mcp.tool("create_platform", name=SHIP, planet="nauvis")
         fact("new platform", made)
-        state = ready()
-        fact("rocket", state["status"])
-        assert state["reason"] == "done", state
+        ready()
         load("space-platform-starter-pack", 1)
-        fact("loaded silo", mcp.tool("space_status")["silos"][-1])
         sent = mcp.tool("launch_rocket", platform=SHIP, **where)
+        fact("starter pack launch", sent)
         assert sent["launched"], sent
         built = wait(ship, lambda p: p["built"], 60, "the starter pack to arrive")
         fact("platform after starter pack", built)
         check("platform created and built by a real rocket")
 
     def cargo_rocket():
-        assert ready()["reason"] == "done"
+        ready()
         load("iron-plate", 200)
         load("transport-belt", 50)
         mcp.tool("launch_rocket", platform=SHIP, **where)
@@ -193,7 +191,7 @@ rcon.print(helpers.table_to_json({{x=x+1,y=y+0.5}})) return end end end rcon.pri
         fact("traveller before", {k: before[k] for k in ("unit_number", "surface")})
         lua("""remote.call('factorio_llm_use','get_agent').insert{name='iron-plate',count=1}
 rcon.print('{}')""")
-        assert ready()["reason"] == "done"
+        ready()
         try:
             mcp.tool("launch_rocket", platform=SHIP, board=True, **where)
             raise AssertionError("A traveller with items was accepted")
@@ -254,8 +252,52 @@ rcon.print(helpers.table_to_json({list=r}))""")["list"],
         fact("landed cargo", landed)
         check("cargo drops to the planet below")
 
+    def probe():
+        """The tool could not board a pod: try the other ways and show what each one does."""
+        ways = {
+            "nothing": "",
+            "set_driving": "say(a.set_driving(false,true))",
+            "driving=false": "a.driving=false",
+            "passenger": "pod.set_passenger(a)",
+            "leave, then passenger": "a.set_driving(false,true) pod.set_passenger(a)",
+            "destination, then passenger": """pod.cargo_pod_destination={
+type=defines.cargo_destination.surface,surface=game.planets.vulcanus.surface,position={0,0}}
+pod.set_passenger(a)""",
+            "back into hub": "ship.hub.set_passenger(a)",
+        }
+        for name, code in ways.items():
+            fact(
+                "probe " + name,
+                lua(f"""local a=remote.call('factorio_llm_use','get_agent') local notes={{}}
+local function say(v) notes[#notes+1]=tostring(v) end
+if not (a and a.valid) then rcon.print('{{"lost":true}}') return end
+local ship for _,p in pairs(a.force.platforms) do if p.name=='{SHIP}' then ship=p end end
+local pod local ok,err=pcall(function()
+for _,h in pairs(ship.hub.cargo_hatches) do if h.is_output_compatible and not h.busy
+and not h.reserved then pod=h.create_cargo_pod() break end end
+say(pod and pod.cargo_pod_state) {code} end)
+local function get(f) local good,v=pcall(f) return good and v~=nil and tostring(v) or nil end
+local r={{ok=ok,error=not ok and tostring(err) or nil,notes=notes,valid=a.valid}}
+if a.valid then r.hub=get(function() return a.hub end) r.pod=get(function() return a.cargo_pod end)
+r.driving=get(function() return a.driving end) r.vehicle=get(function() return a.vehicle end)
+r.surface=a.surface.name r.position=a.position end
+if pod and pod.valid then r.rider=get(function() return pod.get_passenger() end)
+r.state=pod.cargo_pod_state if not r.rider and not r.pod then pod.destroy() end end
+rcon.print(helpers.table_to_json(r))"""),
+            )
+            time.sleep(0.5)
+
     def ride_down():
-        mcp.tool("drop_from_platform", platform=SHIP, agent=True, position={"x": 0, "y": 0})
+        try:
+            fact(
+                "boarding a pod",
+                mcp.tool(
+                    "drop_from_platform", platform=SHIP, agent=True, position={"x": 0, "y": 0}
+                ),
+            )
+        except RuntimeError:
+            probe()
+            raise
         seen = []
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:

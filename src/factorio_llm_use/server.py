@@ -689,7 +689,9 @@ def create_server(bridge: Bridge) -> MCPServer:
     ) -> str:
         """Create a space platform in orbit. It stays empty until a rocket brings its starter pack.
 
-        Use only when the assigned task asks for a new platform.
+        Use only when the assigned task asks for a new platform and for launching its starter
+        pack: while a platform waits, the game launches the pack by itself once it is loaded
+        into a ready rocket.
         """
         return await invoke("create_platform", locals_to_params(locals()))
 

@@ -259,9 +259,13 @@ M.operations.launch_rocket = function(s, p)
   local force = own_force(s, p)
   local silo = world.locate(s, p)
   assert(silo.type == "rocket-silo" and silo.force == force, "Target is not an own rocket silo")
+  local platform = find_platform(force, p.platform)
+  if not platform.hub and platform.state == defines.space_platform_state.starter_pack_on_the_way then
+    return {launched = true, automatic = true, platform = platform.name,
+            note = "The game launched the starter pack by itself as soon as it was loaded"}
+  end
   assert(silo.rocket_silo_status == defines.rocket_silo_status.rocket_ready,
     "No rocket is ready: " .. tostring(SILO_STATUS[silo.rocket_silo_status]))
-  local platform = find_platform(force, p.platform)
   local planet = silo.surface.planet and silo.surface.planet.name
   assert(planet and location_name(platform) == planet,
     "The platform is not in orbit here; it is at " .. tostring(location_name(platform) or "no planet"))
@@ -294,6 +298,25 @@ M.operations.launch_rocket = function(s, p)
     error("The game refused this launch", 0)
   end
   return {launched = true, platform = platform.name, cargo = sent, passenger = passenger ~= nil}
+end
+
+local function in_pod(pod, character)
+  if safe(function() return pod.get_passenger() end) then return true end
+  local own = safe(function() return character.cargo_pod end)
+  return own ~= nil and own == pod
+end
+
+-- The game does not move a character from the hub straight into a pod, so it leaves the hub first.
+local function enter_pod(pod, character)
+  pod.set_passenger(character)
+  if in_pod(pod, character) then return "from the hub" end
+  safe(function() return character.set_driving(false, true) end)
+  if safe(function() return character.hub end) then safe(function() character.driving = false end) end
+  assert(character.valid, "The character was lost while leaving the hub")
+  pod.set_passenger(character)
+  if in_pod(pod, character) then return "after leaving the hub" end
+  error("The game did not let the character enter the pod; it is "
+    .. (safe(function() return character.hub end) and "still in the hub" or "standing on the platform"), 0)
 end
 
 -- Drops cargo, and the character if asked, from a platform to the planet below it. Uses the
@@ -332,7 +355,7 @@ M.operations.drop_from_platform = function(s, p)
   local surface = planet.surface or planet.create_surface()
 
   local pod = hatch.create_cargo_pod()
-  local dropped = {}
+  local dropped, boarded = {}, nil
   local ok, reason = pcall(function()
     local hold = assert(pod.get_inventory(defines.inventory.cargo_unit), "The pod has no cargo space")
     for _, item in ipairs(p.items or {}) do
@@ -348,8 +371,7 @@ M.operations.drop_from_platform = function(s, p)
     if passenger then
       s.trip = {to = at, unit_number = passenger.unit_number, tick = game.tick,
                 last_surface = platform.surface.name, pod = pod}
-      pod.set_passenger(passenger)
-      assert(pod.get_passenger(), "The game did not let the character enter the pod")
+      boarded = enter_pod(pod, passenger)
     end
     pod.cargo_pod_destination = {type = defines.cargo_destination.surface, surface = surface,
       position = p.position, land_at_exact_position = p.position and p.exact or nil}
@@ -366,6 +388,7 @@ M.operations.drop_from_platform = function(s, p)
     error(tostring(reason), 0)
   end
   return {planet = at, surface = surface.name, dropped = dropped, passenger = passenger ~= nil,
+          boarded = boarded,
           note = "Without a position, cargo goes to a landing pad if there is one. Otherwise look for the pod's container."}
 end
 

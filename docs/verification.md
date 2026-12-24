@@ -67,7 +67,15 @@ substitute for the engine suite.
 Version 0.1.100 adds engine checks for remote settings, robot removal and upgrades,
 `clear_nature`, missing-piece reports and `wait_for`. Version 0.1.101 adds checks for status
 names, rates, power, stock and area reports, and 0.1.102 for batches. They were written
-without access to the game; the 0.1.101 to 0.1.103 checks have not been run yet. Space checks run with `--only-space`. `tests/test_mod_lua.py` runs the mod's Lua against a
+without access to the game.
+
+The space checks (`--only-space`) passed on 2026-12-24 with 0.1.104 on Factorio 2.1.28 and a
+copy of a factory save: platform creation, cargo by rocket, building on a platform, requests,
+routes, and the AI character travelling to a platform and down to Vulcanus. Not covered yet:
+flying with thrusters, the trip back, deliveries to a landing pad, automatic silo loading and
+platform power figures.
+
+`tests/test_mod_lua.py` runs the mod's Lua against a
 stand-in that rejects names missing from the runtime API; it needs `lupa` and is skipped
 without it.
 

@@ -51,7 +51,7 @@ defines = {entity_status = {working = 1, no_power = 2, no_fuel = 3, full_output 
   inventory = {chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6, rocket_silo_rocket = 7,
     hub_main = 8, cargo_landing_pad_main = 9, cargo_unit = 10},
   rocket_silo_status = {building_rocket = 0, rocket_ready = 7},
-  space_platform_state = {waiting_for_starter_pack = 0, waiting_at_station = 7},
+  space_platform_state = {waiting_for_starter_pack = 0, starter_pack_on_the_way = 2, waiting_at_station = 7},
   cargo_destination = {station = 2, surface = 3, space_platform = 4}, build_mode = {normal = 0, forced = 1},
   direction = {north = 0}, shooting = {not_shooting = 0}, rail_direction = {}, rail_connection_direction = {}}
 prototypes = {item = {}, entity = {}, fluid = {water = {name = "water"}}}
@@ -422,6 +422,28 @@ pod = add("cargo-pod", "cargo-pod", 0, 0, {surface = deck, get_passenger = funct
             )
         self.assertEqual(self.lua.eval("hub_store.get_item_count('iron-plate')"), 10)
         self.assertTrue(self.lua.eval("pods.destroyed"))
+
+    def test_character_leaves_the_hub_before_entering_a_pod(self):
+        self.set_up_space()
+        self.lua.execute("""
+ship.space_location = prototypes.space_location.vulcanus
+local seat, rider = hub, nil
+state.agent = add("character", "character", 0, 0, setmetatable({name_tag = "LLM engineer", surface = deck, health = 100,
+  set_driving = function(on) if not on then seat = nil end return false end},
+  {__index = function(_, k) if k == "hub" then return seat end end}))
+hub.cargo_hatches[1] = object_("LuaCargoHatch", {is_output_compatible = true, busy = false, reserved = false,
+  create_cargo_pod = function()
+    pod = add("cargo-pod", "cargo-pod", 0, 0, {surface = deck, get_inventory = function() return hold end,
+      set_passenger = function(e) if not seat then rider = e end end, get_passenger = function() return rider end})
+    return pod end})""")
+        r = self.space("drop_from_platform", platform=1, agent=True, position={"x": 0, "y": 0})
+        self.assertEqual((r["passenger"], r["boarded"]), (True, "after leaving the hub"))
+        self.assertTrue(self.lua.eval("pod.cargo_pod_destination.surface == landing"))
+
+    def test_starter_pack_launched_by_the_game_counts_as_launched(self):
+        self.set_up_space()
+        self.lua.execute("waiting.state = 2 silo.rocket_silo_status = 0")
+        self.assertTrue(self.silo(platform="New")["automatic"])
 
     def test_route_is_checked_and_converted(self):
         self.set_up_space()
