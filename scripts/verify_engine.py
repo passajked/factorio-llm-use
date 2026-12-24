@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
 
+from verify_rail import check_rail
 from verify_space import check_space
 
 from factorio_llm_use.bridge import Bridge
@@ -50,7 +51,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.112"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.113"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -895,7 +896,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.112", root / "mods/factorio_llm_use_0.1.112"
+        PROJECT / "mod/factorio_llm_use_0.1.113", root / "mods/factorio_llm_use_0.1.113"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
@@ -1032,6 +1033,10 @@ for _,name in ipairs{'character_armor','character_guns','character_ammo','charac
   if inventory then inventory.clear() end end
 a.get_main_inventory().clear()
 rcon.print(helpers.table_to_json({ready=true}))""")
+        if args.only_rail:
+            check_rail(mcp, lua, check)
+            report["passed"] = True
+            return
         if args.only_space:
             check_space(mcp, lua, check)
             report["passed"] = True
@@ -1344,6 +1349,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--only-space", action="store_true", help="run only the rocket and platform checks"
     )
+    parser.add_argument("--only-rail", action="store_true", help="run only the train checks")
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
     run(parser.parse_args())

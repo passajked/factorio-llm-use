@@ -120,6 +120,12 @@ function M.locate(s, p)
 end
 
 -- Settings that robots and machines obey, read back from the entity itself.
+-- The game reports "no limit" as its largest number.
+function M.train_limit(stop)
+  local limit = stop.trains_limit
+  if limit and limit < 2 ^ 32 - 1 then return limit end
+end
+
 function M.settings(e)
   local result = {}
   result.slot_limit = safe(function()
@@ -150,6 +156,10 @@ function M.settings(e)
     local filter = e.splitter_filter
     if filter then result.splitter_filter = type(filter) == "string" and filter
       or (type(filter.name) == "string" and filter.name or filter.name.name) end
+  end
+  if e.type == "train-stop" then
+    result.station_name, result.station_priority = e.backer_name, e.train_stop_priority
+    result.train_limit = M.train_limit(e) or -1
   end
   return next(result) and result or nil
 end
@@ -227,27 +237,6 @@ M.operations.recipes = function(s, p)
   for i = offset + 1, math.min(offset + limit, #results) do out[#out + 1] = results[i] end
   return {recipes = out, total = #results,
     next_offset = offset + limit < #results and offset + limit or nil}
-end
-
-M.operations.trains = function(s, p)
-  if p.manual_mode ~= nil or p.schedule or p.go_to_station then
-    assert(p.train_id, "An explicit train_id is required when modifying a train")
-  end
-  local trains = game.train_manager.get_trains{force = p.force or "player", surface = p.surface}
-  local out = {}
-  for _, train in pairs(trains) do
-    if not p.train_id or train.id == p.train_id then
-      if p.manual_mode ~= nil then train.manual_mode = p.manual_mode end
-      if p.schedule then train.schedule = p.schedule end
-      if p.go_to_station then train.go_to_station(p.go_to_station) end
-      local carriages = {}
-      for _, carriage in pairs(train.carriages) do carriages[#carriages + 1] = M.entity(carriage, false, s) end
-      out[#out + 1] = {id = train.id, state = train.state, manual_mode = train.manual_mode,
-        speed = train.speed, schedule = train.schedule, group = train.group,
-        station = train.station and train.station.backer_name or nil, carriages = carriages}
-    end
-  end
-  return {trains = out}
 end
 
 return M

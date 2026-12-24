@@ -112,6 +112,12 @@ one before it kept its progress, one was taken out, and refusals named the real 
 Since 0.1.112 the save and reload check also runs on GitHub. It had compared the character with one
 that an earlier check had killed, which only showed on a real save.
 
+Rails (0.1.113) have their own GitHub job, `--only-rail`. In the headless engine every kind of piece was
+built at its planned coordinates, a 2 by 2 block grid was complete, robots built and fuelled a train,
+the train hauled ore between two stations, four trains shared a loop without getting stuck, and the
+report named a gap, a loose signal, a train without a way and one without fuel. These checks build
+blueprints directly, because `apply_plan` needs a map that a player has joined.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

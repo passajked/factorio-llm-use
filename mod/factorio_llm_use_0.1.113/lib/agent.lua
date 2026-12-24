@@ -310,7 +310,12 @@ M.operations.configure_entity = function(s, p)
     assert(PRIORITIES[p.splitter_input_priority or "none"], "Unknown splitter_input_priority")
     assert(PRIORITIES[p.splitter_output_priority or "none"], "Unknown splitter_output_priority")
   end
-  if p.station_name then assert(e.type == "train-stop", "Target is not a station") end
+  if p.station_name or p.train_limit or p.station_priority then
+    assert(e.type == "train-stop", "Target is not a station")
+    assert(not p.train_limit or (p.train_limit % 1 == 0 and p.train_limit >= -1), "train_limit must be a whole number, or -1 for no limit")
+    assert(not p.station_priority or (p.station_priority % 1 == 0 and p.station_priority >= 0 and p.station_priority <= 255),
+      "station_priority must be 0 to 255")
+  end
 
   if p.recipe then
     local recipe = assert(a.force.recipes[p.recipe], "Unknown recipe")
@@ -320,6 +325,10 @@ M.operations.configure_entity = function(s, p)
   if p.rotate then e.rotate{reverse = p.reverse or false} end
   if p.direction then e.direction = p.direction end
   if p.station_name then e.backer_name = p.station_name end
+  if p.train_limit then
+    if p.train_limit < 0 then e.trains_limit = nil else e.trains_limit = p.train_limit end
+  end
+  if p.station_priority then e.train_stop_priority = p.station_priority end
   if p.control_parameters then
     local control = assert(e.get_or_create_control_behavior(), "Entity has no control behavior")
     control.parameters = p.control_parameters

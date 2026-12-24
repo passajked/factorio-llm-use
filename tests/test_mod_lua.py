@@ -48,12 +48,14 @@ end
 
 defines = {entity_status = {working = 1, no_power = 2, no_fuel = 3, full_output = 4},
   flow_precision_index = {one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4},
-  inventory = {chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6, rocket_silo_rocket = 7,
+  inventory = {fuel = 1, chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6, rocket_silo_rocket = 7,
     hub_main = 8, cargo_landing_pad_main = 9, cargo_unit = 10},
   rocket_silo_status = {building_rocket = 0, rocket_ready = 7},
   space_platform_state = {waiting_for_starter_pack = 0, starter_pack_on_the_way = 2, waiting_at_station = 7},
   cargo_destination = {station = 2, surface = 3, space_platform = 4}, build_mode = {normal = 0, forced = 1},
-  direction = {north = 0}, shooting = {not_shooting = 0}, rail_direction = {}, rail_connection_direction = {}}
+  direction = {north = 0}, shooting = {not_shooting = 0}, rail_direction = {front = 0, back = 1},
+  rail_connection_direction = {left = 0, straight = 1, right = 2, none = 3},
+  train_state = {on_the_path = 0, no_schedule = 1, no_path = 2, wait_signal = 4, wait_station = 7, destination_full = 9}}
 prototypes = {item = {}, entity = {}, fluid = {water = {name = "water"}}}
 for _, n in ipairs{"stone-furnace", "steel-furnace", "transport-belt", "steel-chest", "inserter",
                    "iron-plate", "splitter", "assembling-machine-2", "roboport"} do
@@ -181,6 +183,8 @@ class ModLuaTests(unittest.TestCase):
             "logistics",
             "wires",
             "research",
+            "railkit",
+            "trains",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -879,6 +883,125 @@ end"""
         self.lua.execute("pole(0, 1) pole(6, 2) switch(3, 1, 2) pole(3)")
         r = self.call("wires", "wire_poles", area=self.AREA)
         self.assertEqual((r["wires_added"], r["networks"]), (1, 2))
+
+    KIT = """
+for _, n in ipairs{"straight-rail", "curved-rail-a", "curved-rail-b", "train-stop", "locomotive", "cargo-wagon"} do
+  prototypes.entity[n] = object("LuaEntityPrototype", {name = n, tile_width = 2, tile_height = 2}) end
+kept = nil
+game.create_inventory = function() return setmetatable({}, {__len = function() return 1 end, __index = function(_, k)
+  if k == "valid" then return true end if k ~= 1 then return nil end
+  return object_("LuaItemStack", {valid_for_read = false, set_stack = function() end,
+    set_blueprint_entities = function(list) kept = list end, get_blueprint_entities = function() return kept end,
+    get_blueprint_tiles = function() return nil end}) end}) end"""
+
+    def kit(self, kind, x=0, y=0, **params):
+        self.lua.execute(self.KIT)
+        done = self.call("railkit", "rail_kit", kind=kind, origin={"x": x, "y": y}, **params)
+        rows = plain(self.lua.eval("kept"))
+        return done, {(e["name"], e["position"]["x"], e["position"]["y"]): e for e in rows}
+
+    def test_rail_pieces_join_where_their_origins_meet(self):
+        _, corner = self.kit("junction", arms=["north", "east"])
+        _, line = self.kit("line", 0, -18, direction="north", length=60)
+        rails = {k[1:] for k in corner if k[0] == "straight-rail"}
+        self.assertIn((3, -17), rails)
+        self.assertIn(("straight-rail", 3, -19), line)
+        self.assertIn(("straight-rail", -3, -77), line)
+        _, full = self.kit("junction")
+        # Extending a corner later must not move anything that stands there already.
+        self.assertFalse(set(corner) - set(full))
+        signals = [e for e in full.values() if "signal" in e["name"]]
+        self.assertEqual(len(signals), 8)
+
+    def test_station_lanes_hold_the_train_they_are_for(self):
+        done, parts = self.kit("block_station", 96, 0, lanes=2, station_name="Ore", equip="load")
+        self.assertEqual(
+            [s["train_at"] for s in done["stops"]], [{"x": 129, "y": 77}, {"x": 137, "y": 77}]
+        )
+        self.assertEqual(done["counts"]["fast-inserter"], 2 * (4 * 12 + 1))
+        stop = parts[("train-stop", 127, 77)]
+        self.assertEqual((stop["station"], stop["manual_trains_limit"]), ("Ore", 1))
+        for words, params in (
+            ("too short", {"kind": "block_station", "wagons": 9}),
+            ("1 or 2 station lanes", {"kind": "block_station", "lanes": 3}),
+            ("even whole number", {"kind": "junction", "x": 1}),
+            ("at most 9 blocks", {"kind": "grid", "columns": 4, "rows": 3}),
+        ):
+            with self.assertRaisesRegex(Exception, words):
+                self.kit(**params)
+
+    TRAINS = """
+stop = add("train-stop", "train-stop", 2, 2, {backer_name = "Ore", trains_limit = 1, trains_count = 1, train_stop_priority = 50,
+  connected_rail_direction = 0})
+wagon_schedule = {}
+engine = add("locomotive", "locomotive", 5, 5, {get_fuel_inventory = function() return object_("LuaInventory", {
+  get_item_count = function() return fuel_left end}) end, burner = {currently_burning = nil}})
+fuel_left = 0
+schedule = object_("LuaSchedule", {interrupt_count = 0, set_records = function(r) wagon_schedule = r end,
+  set_interrupts = function(i) schedule_interrupts = i end})
+train = object_("LuaTrain", {id = 4, state = 2, manual_mode = false, speed = 0, group = "", front_stock = engine,
+  carriages = {engine}, locomotives = {front_movers = {engine}, back_movers = {}}, get_contents = function() return {} end,
+  get_fluid_contents = function() return {} end, get_schedule = function() return schedule end,
+  schedule = {current = 1, records = {{station = "Ore"}, {station = "Gone"}}}})
+game.train_manager = object_("LuaTrainManager", {get_trains = function(f) return (not f.train_id or f.train_id == 4) and {train} or {} end,
+  get_train_stops = function() return {stop} end,
+  request_train_path = function(q) return {amount_accessible = 0, accessible = {}} end})"""
+
+    def test_train_changes_keep_the_group(self):
+        self.lua.execute(self.TRAINS)
+        records = [{"station": "Ore"}]
+        done = self.call(
+            "trains",
+            "trains",
+            train_id=4,
+            group="Copper",
+            schedule={"records": records},
+            manual_mode=False,
+        )
+        self.assertEqual(
+            (done["trains"][0]["group"], done["trains"][0]["state"]), ("Copper", "no_path")
+        )
+        self.assertEqual(plain(self.lua.eval("wagon_schedule")), records)
+        with self.assertRaisesRegex(Exception, "No train has that ID"):
+            self.call("trains", "trains", train_id=5, manual_mode=True)
+        with self.assertRaisesRegex(Exception, "explicit train_id"):
+            self.call("trains", "trains", manual_mode=True)
+
+    def test_rail_report_explains_faults(self):
+        self.lua.execute(self.TRAINS)
+        found = self.call("trains", "rail_report", surface="nauvis")["problems"]
+        self.assertEqual(
+            [p["problem"] for p in found], ["Station without track", "Train is not running"]
+        )
+        self.assertIn("no fuel", found[1]["why"])
+        self.lua.execute("fuel_left = 5")
+        found = self.call("trains", "rail_report", surface="nauvis")["problems"]
+        self.assertEqual(
+            found[1]["stations"],
+            {"Ore": "no track leads there", "Gone": "no station has this name"},
+        )
+
+    def test_station_settings(self):
+        self.lua.execute(self.TRAINS)
+        done = self.call(
+            "agent",
+            "configure_entity",
+            name="train-stop",
+            position={"x": 2, "y": 2},
+            train_limit=2,
+            station_priority=90,
+        )
+        self.assertEqual(
+            (done["settings"]["train_limit"], done["settings"]["station_priority"]), (2, 90)
+        )
+        with self.assertRaisesRegex(Exception, "0 to 255"):
+            self.call(
+                "agent",
+                "configure_entity",
+                name="train-stop",
+                position={"x": 2, "y": 2},
+                station_priority=300,
+            )
 
     RESEARCH = """
 defines.inventory.lab_input = 1 helpers = {table_to_json = function() return "do it" end}

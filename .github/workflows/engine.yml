@@ -28,6 +28,8 @@ jobs:
             args: ''
           - name: Rockets and platforms
             args: --only-space
+          - name: Trains and rails
+            args: --only-rail
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

@@ -9,6 +9,8 @@ local belts = require("lib.belts")
 local logistics = require("lib.logistics")
 local wires = require("lib.wires")
 local research = require("lib.research")
+local railkit = require("lib.railkit")
+local trains = require("lib.trains")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -18,7 +20,8 @@ end
 local operations = {}
 for _, group in ipairs({agent.operations, world.operations, blueprints.operations,
                          robots.operations, stats.operations, space.operations,
-                         resources.operations, belts.operations, logistics.operations, wires.operations, research.operations}) do
+                         resources.operations, belts.operations, logistics.operations, wires.operations, research.operations,
+                         railkit.operations, trains.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 -- Several quick operations in one request, in order and in one game tick. Each keeps its own
@@ -49,7 +52,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.112", factorio_version = script.active_mods.base,
+  return {version = "0.1.113", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()
@@ -108,6 +111,8 @@ for _, name in ipairs{"on_cargo_pod_started_ascending", "on_cargo_pod_finished_a
                      "on_cargo_pod_finished_descending"} do
   script.on_event(defines.events[name], function(event) space.pod_event(state(), event) end)
 end
+
+script.on_event(defines.events.on_train_changed_state, function(event) trains.changed(state(), event.train) end)
 
 remote.add_interface("factorio_llm_use", {
   get_agent = function() return state().agent end,

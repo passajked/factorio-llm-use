@@ -167,6 +167,17 @@ local function bounds(record, position, direction)
           right_bottom = {x = right + dx, y = bottom + dy}}, center
 end
 
+-- Keep generated entities as a blueprint, with the position that puts each at its own coordinates.
+function M.store(s, entities, label)
+  local stack, index = allocate(s)
+  stack.set_stack("blueprint")
+  stack.set_blueprint_entities(entities)
+  stack.label = label
+  local _, center = bounds(stack, {x = 0, y = 0})
+  local box = bounds(stack, center)
+  return {ref = "stored/" .. index, position = center, bounds = box}
+end
+
 M.operations.blueprint_inspect = function(s, p)
   local record = resolve(s, p.ref)
   local result = metadata(record, p.ref)

@@ -439,12 +439,16 @@ def create_server(bridge: Bridge) -> MCPServer:
         splitter_filter: str | None = None,
         splitter_input_priority: Literal["left", "right", "none"] | None = None,
         splitter_output_priority: Literal["left", "right", "none"] | None = None,
+        train_limit: int | None = None,
+        station_priority: int | None = None,
     ) -> str:
         """Change settings of any own entity on the charted map. No walking or reach needed.
 
         slot_limit: chest slots that inserters may fill; 0 = none, -1 = no limit.
         filters: item names, or {name,quality,comparator}, for an inserter, loader or storage
         chest. The list replaces all filters; [] clears them and turns inserter filtering off.
+        train_limit and station_priority are for train stations: how many trains may head there
+        (-1 = no limit), and 0 to 255, where trains prefer the higher number.
         splitter_filter: an item name, or "" to clear. Returns the settings read back.
         Items pushed out by a recipe change return to the character if it is in reach, or drop
         beside the machine, marked for robots to collect.
@@ -492,16 +496,86 @@ def create_server(bridge: Bridge) -> MCPServer:
     async def trains(
         train_id: int | None = None,
         surface: str | None = None,
-        manual_mode: bool | None = None,
+        group: str | None = None,
         schedule: dict[str, Any] | None = None,
+        interrupts: list[dict[str, Any]] | None = None,
+        manual_mode: bool | None = None,
         go_to_station: int | None = None,
     ) -> str:
-        """Inspect trains, schedules and carriages; modify one explicit train ID when requested.
+        """Read all trains, or change the one with this train_id.
 
-        schedule uses Factorio's TrainSchedule structure. Groups and interrupts are available
-        through get_schedule() in the advanced Lua tool; a basic schedule is a separate interface.
+        Shows each train's state, how long it has been in it, cargo, fuel, group and schedule.
+        group: trains in one group share schedule and interrupts, so a change to one changes all.
+        A train that joins an existing group takes over its schedule; "" leaves the group.
+        schedule: {"current":1,"records":[{"station":"Copper mine","wait_conditions":
+        [{"type":"full"},{"type":"inactivity","ticks":1800,"compare_type":"or"}]}]}.
+        Other wait types: empty, time, item_count.
+        interrupts: [{"name":"Refuel","conditions":[{"type":"fuel_item_count_any","condition":
+        {"first_signal":{"type":"item","name":"coal"},"comparator":"<","constant":5}}],"targets":
+        [{"station":"Refuel","wait_conditions":[{"type":"fuel_full"}]}]}]. [] removes them.
+        manual_mode=false starts the train. Give each round trip more station places (the sum of the
+        train limits) than trains, or they can all end up waiting for each other.
         """
         return await invoke("trains", locals_to_params(locals()))
+
+    @server.tool()
+    async def rail_report(surface: str = "nauvis", area: dict[str, Any] | None = None) -> str:
+        """Check a railway: gaps, open ends, signals, stations and stuck trains. Changes nothing.
+
+        problems lists what to fix, worst first: likely gaps between track ends, separate networks,
+        signals and stations without track, stations that share a block, stations from which another
+        cannot be reached going forward, and trains that are stuck, with the reason.
+        open_ends that belong to no gap are fine at the edge of a network.
+        """
+        return await invoke("rail_report", locals_to_params(locals()))
+
+    @server.tool()
+    async def rail_kit(
+        kind: Literal["line", "junction", "grid", "block_station", "terminal", "train"],
+        origin: dict[str, float],
+        direction: Literal["north", "east", "south", "west"] = "north",
+        length: int | None = None,
+        arms: list[Literal["north", "east", "south", "west"]] | None = None,
+        columns: int = 1,
+        rows: int = 1,
+        exits: list[dict[str, Any]] | None = None,
+        roboports: bool = True,
+        side: Literal["west", "east"] = "west",
+        lanes: int = 1,
+        lane_spacing: int = 8,
+        station_name: str | None = None,
+        station_names: list[str] | None = None,
+        train_limit: int = 1,
+        equip: Literal["load", "unload"] | None = None,
+        equip_side: Literal["left", "right", "both"] = "both",
+        inserter: str = "fast-inserter",
+        chest: str = "steel-chest",
+        wagons: int = 4,
+        wagon: str = "cargo-wagon",
+        fuel: str = "coal",
+        fuel_count: int = 20,
+        signal_every: int | None = None,
+    ) -> str:
+        """Make a tested rail blueprint and the component that places it. Builds nothing.
+
+        Use it instead of drawing rails by hand. Pass the returned component to create_plan, then
+        apply_plan. Traffic keeps right. A track pair runs 3 tiles either side of a centre line, and
+        origin is a point on that line, in even numbers. Pieces join when their origins line up:
+        - line: a pair of `length` tiles from origin towards direction, with signals and big poles.
+        - junction: joins 2 to 4 arms at origin and reaches 18 tiles out; a line starts there.
+        - grid: columns x rows city blocks of 96 tiles; origin is the centre of the north-west
+          junction. exits [{"column":0,"row":0,"side":"north"}] opens a junction (counted from 0)
+          for a line. roboports adds 4 for each block.
+        - block_station: 1 or 2 lanes in a grid block; origin is that block's north-west junction.
+          Both sides can be used. Trains enter and leave without crossing the other track.
+        - terminal: the end of a line, where trains stop and turn back. origin is the line's end
+          and direction the way arriving trains head. It lies ahead and to the right.
+        - train: one locomotive with wagons and fuel. origin is a track position, not the centre
+          line, where the front goes: use train_at from a station piece.
+        equip adds chests and inserters for every wagon, and one pair that fuels the locomotive from
+        a chest. Bring items and power to it yourself. wagons must match the real trains.
+        """
+        return await invoke("rail_kit", locals_to_params(locals()))
 
     @server.tool()
     async def blueprint_catalog(

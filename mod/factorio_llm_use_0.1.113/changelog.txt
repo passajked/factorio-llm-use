@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.113
+Date: 2026-12-24
+  Features:
+    - Ready-made rail blueprints: lines, junctions, city block grids, stations, terminals and trains.
+    - A rail report finds gaps, loose signals, unreachable stations and trains that are stuck, with the reason.
+    - Trains can join groups and use interrupts, and show their state in words, cargo and fuel.
+    - Station train limits and priorities can be set from a distance.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.112
 Date: 2026-12-24
   Bugfixes:
