@@ -29,7 +29,8 @@ for class, list in pairs(members) do
   allowed[class] = {valid = true, object_name = true}
   for name in pairs(list) do allowed[class][name] = true end
 end
-local function object(class, fields, readonly)
+function object_(...) return object(...) end
+function object(class, fields)
   local store = fields
   return setmetatable({}, {
     __index = function(_, k)
@@ -43,9 +44,11 @@ local function object(class, fields, readonly)
     __len = function() return store.length or 0 end})
 end
 
-defines = {inventory = {chest = 1, item_main = 1}, build_mode = {normal = 0, forced = 1},
+defines = {entity_status = {working = 1, no_power = 2, no_fuel = 3, full_output = 4},
+  flow_precision_index = {one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4},
+  inventory = {chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6}, build_mode = {normal = 0, forced = 1},
   direction = {north = 0}, shooting = {not_shooting = 0}, rail_direction = {}, rail_connection_direction = {}}
-prototypes = {item = {}, entity = {}}
+prototypes = {item = {}, entity = {}, fluid = {water = {name = "water"}}}
 for _, n in ipairs{"stone-furnace", "steel-furnace", "transport-belt", "steel-chest", "inserter",
                    "iron-plate", "splitter", "assembling-machine-2", "roboport"} do
   prototypes.item[n] = {name = n}
@@ -159,7 +162,7 @@ class ModLuaTests(unittest.TestCase):
             {c: self.lua.table_from(dict.fromkeys(names, True)) for c, names in MEMBERS.items()}
         )
         self.lua.execute(WORLD, members)
-        for name in ("world", "robots", "agent", "blueprints"):
+        for name in ("world", "robots", "agent", "blueprints", "stats"):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
             loader(f"lib.{name}", source)
@@ -440,6 +443,100 @@ state.plans = {["1"] = {id="1", status="draft", surface="nauvis", force="player"
         self.assertEqual(
             site["bounds"], {"left_top": {"x": -15, "y": -30}, "right_bottom": {"x": -9, "y": -29}}
         )
+
+    def test_area_summary_groups_and_puts_problems_first(self):
+        self.lua.execute("""
+local gear = {get_recipe = function() return {name = "iron-gear-wheel"} end}
+for x = 1, 5 do add("assembling-machine-2", "assembling-machine", x, 30,
+  {status = x == 1 and 4 or 1, get_recipe = gear.get_recipe}) end
+for x = 1, 4 do add("stone-furnace", "furnace", x, 40, {status = 3, get_recipe = function() end}) end
+for x = 1, 7 do add("transport-belt", "transport-belt", x, 50) end
+add("entity-ghost", "entity-ghost", 9, 50, {ghost_name = "inserter", status = 9})""")
+        r = self.call("stats", "area_summary", area=self.AREA)
+        furnace, assembler = r["machines"]
+        self.assertEqual((furnace["name"], furnace["statuses"]), ("stone-furnace", {"no_fuel": 4}))
+        self.assertEqual(len(furnace["problems"]["no_fuel"]), 3)
+        self.assertEqual(assembler["recipe"], "iron-gear-wheel")
+        self.assertEqual(assembler["statuses"], {"working": 4, "full_output": 1})
+        self.assertNotIn("problems", assembler)
+        self.assertEqual(r["problem_count"], 4)
+        self.assertEqual(r["without_status"], {"transport-belt": 7})
+        self.assertEqual(r["ghosts"], {"inserter": 1})
+
+    def test_observed_status_is_a_word(self):
+        self.lua.execute("add('inserter','inserter',50,0,{status=2})")
+        r = self.call("world", "observe", position={"x": 50, "y": 0}, radius=1)
+        self.assertEqual(r["entities"][0]["status"], "no_power")
+
+    def statistics(self):
+        self.lua.execute("""
+function flow(input, output)
+  return object_("LuaFlowStatistics", {input_counts = input, output_counts = output,
+    get_flow_count = function(p) assert(p.precision_index, "precision")
+      return (p.category == "input" and input or output)[p.name] or 0 end})
+end
+player_force.get_item_production_statistics = function(s) assert(s == surface)
+  return flow({["iron-plate"] = 600.04, ["steel-chest"] = 0}, {["iron-plate"] = 900}) end
+player_force.get_fluid_production_statistics = function() return flow({water = 50}, {}) end""")
+
+    def test_production_rates(self):
+        self.statistics()
+        r = self.call("stats", "production_stats")
+        self.assertEqual(
+            r["items"], [{"name": "iron-plate", "made": 600, "used": 900, "net": -300}]
+        )
+        self.assertEqual(r["fluids"][0]["made"], 50)
+        r = self.call("stats", "production_stats", items=["steel-chest"], minutes=60)
+        self.assertEqual(r["items"][0]["made"], 0)
+        with self.assertRaisesRegex(Exception, "Unknown item or fluid"):
+            self.call("stats", "production_stats", items=["nope"])
+        with self.assertRaisesRegex(Exception, "minutes must be"):
+            self.call("stats", "production_stats", minutes=5)
+
+    def test_power_joins_poles_of_one_network(self):
+        self.statistics()
+        self.lua.execute("""
+local subs = {}
+local net = object_("LuaElectricNetwork", {sub_networks = subs,
+  statistics = flow({inserter = 1000}, {["steam-engine"] = 750000}),
+  flow_last_tick = {maximum_production = 750000, maximum_consumption = 1000000, total_transfer = 750000,
+    consumption_satisfaction = 0.75, accumulator_energy = 5e6, accumulator_capacity = 1e7}})
+for id = 1, 2 do subs[id] = object_("LuaElectricSubNetwork", {id = id, parent_network = net}) end
+for x = 1, 6 do add("inserter", "electric-pole", x, 60, {electric_network = subs[x % 2 + 1]}) end""")
+        r = self.call("stats", "power_stats")
+        self.assertEqual(r["network_count"], 1)
+        n = r["networks"][0]
+        self.assertEqual(
+            (n["available_mw"], n["demand_mw"], n["satisfaction_percent"]), (45, 60, 75)
+        )
+        self.assertEqual(n["producers"], [{"name": "steam-engine", "mw": 45}])
+        self.assertEqual(n["accumulator_mj"], 5)
+
+    def test_stock_adds_up_chests_and_roboports(self):
+        self.lua.execute("""
+local function holds(list, id) return function(i)
+  if i == id then return object_("LuaInventory", {get_contents = function() return list end}) end end end
+local plate = function(n) return {{name = "iron-plate", quality = "normal", count = n}} end
+add("steel-chest", "container", 1, 1, {get_inventory = holds(plate(10), 1)})
+add("steel-chest", "logistic-container", 2, 1, {get_inventory = holds(plate(30), 1),
+  prototype = object_("LuaEntityPrototype", {logistic_mode = "storage"})})
+add("steel-chest", "logistic-container", 3, 1, {get_inventory = holds(plate(5), 1),
+  prototype = object_("LuaEntityPrototype", {logistic_mode = "requester"})})
+add("roboport", "roboport", 5, 1, {get_inventory = holds({{name = "inserter", quality = "normal", count = 2}}, 5)})
+network_ = object_("LuaLogisticNetwork", {network_id = 7, all_construction_robots = 50,
+  available_construction_robots = 48, all_logistic_robots = 4, available_logistic_robots = 3})
+player_force.logistic_networks = {nauvis = {network_}}""")
+        r = self.call("stats", "item_stock", items=["iron-plate", "splitter"])
+        plate, splitter = r["items"]
+        self.assertEqual((plate["total"], plate["for_robots"], plate["place_count"]), (45, 30, 3))
+        self.assertEqual(plate["places"][0], {"position": {"x": 2, "y": 1}, "count": 30})
+        self.assertEqual((splitter["name"], splitter["total"]), ("splitter", 0))
+        self.assertEqual(r["robots"][0]["construction_idle"], 48)
+        r = self.call("stats", "item_stock")
+        self.assertEqual(
+            {i["name"]: i["total"] for i in r["items"]}, {"iron-plate": 45, "inserter": 2}
+        )
+        self.assertNotIn("places", r["items"][0])
 
     def test_site_search_reports_rocks(self):
         self.lua.execute("add('big-sand-rock','simple-entity',12,10,{force=neutral})")

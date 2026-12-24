@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.101
+Date: 2026-12-24
+  Features:
+    - Added production and consumption rates, power supply and demand, and stock totals.
+    - Added a compact area report with counts and problems by machine and recipe.
+    - Entity status is now a word such as no_power instead of a number.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.100
 Date: 2026-12-24
   Features:

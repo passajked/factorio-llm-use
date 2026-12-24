@@ -46,7 +46,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.100"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.101"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -282,6 +282,61 @@ rcon.print(helpers.table_to_json({{x1=x1,y1=y1,x2=x2,y2=y2}}))""")
             and missing[0].get("obstacle") == "steel-chest",
         )
 
+    def words_for_status():
+        seen = mcp.tool("observe", position={"x": 30.5, "y": 20.5}, radius=0.4, **where)
+        status = [e.get("status") for e in seen["entities"] if e["name"] == "assembling-machine-2"]
+        assert status and isinstance(status[0], str) and not status[0].isdigit(), status
+        check("status is a word: " + status[0])
+        summary = mcp.tool("area_summary", **where)
+        machine = [m for m in summary["machines"] if m["name"] == "assembling-machine-2"]
+        assert machine and machine[0]["count"] == 1 and machine[0]["problem_count"] == 1, summary
+        check("area summary reports the unpowered machine")
+
+    def rates():
+        lua(f"""local f=remote.call('factorio_llm_use','get_agent').force
+local s=f.get_item_production_statistics(game.surfaces['{name}'])
+s.on_flow('copper-plate',600) s.on_flow('copper-plate',-200) rcon.print('{{}}')""")
+        time.sleep(1.5)
+        stats = mcp.tool("production_stats", items=["copper-plate"], minutes=1, **where)
+        row = stats["items"][0]
+        assert abs(row["made"] - 600) < 60 and abs(row["used"] - 200) < 20, row
+        check("production rates are per minute, with made and used the right way round")
+
+    def power():
+        stats = mcp.tool("power_stats", **where)
+        network = stats["networks"][0]
+        users = {row["name"] for row in network["consumers"]}
+        assert network["satisfaction_percent"] == 100 and network["demand_mw"] > 0, stats
+        assert "radar" in users and "radar" not in {r["name"] for r in network["producers"]}, stats
+        # One radar has a fixed 300 kW draw, which proves the unit.
+        radar_mw = next(r["mw"] for r in network["consumers"] if r["name"] == "radar")
+        assert 0 < radar_mw <= 0.31, network["consumers"]
+        check("power figures and units")
+
+    def stock():
+        found = mcp.tool("item_stock", items=["steel-chest"], **where)
+        real = lua(f"""local n=0 for _,e in pairs(game.surfaces['{name}'].find_entities_filtered{{
+type={{'container','logistic-container'}}}}) do n=n+e.get_item_count('steel-chest') end
+rcon.print(helpers.table_to_json({{count=n}}))""")
+        assert found["items"][0]["total"] == real["count"] > 0, (found, real)
+        assert found["robots"][0]["construction"] == 20, found["robots"]
+        check("stock totals and robot counts")
+
+    def real_base():
+        """Run the reports on the copied factory and print figures to compare with the game."""
+        summary = mcp.tool("area_summary", surface="nauvis")
+        size = len(json.dumps(summary))
+        mcp.tool("production_stats", surface="nauvis")
+        mcp.tool("item_stock", surface="nauvis")
+        found = mcp.tool("power_stats", surface="nauvis")["networks"][:1]
+        for n in found:
+            print(
+                f"INFO main power network: {n['available_mw']} MW available,"
+                f" {n['demand_mw']} MW demand, {n['satisfaction_percent']}% satisfied"
+            )
+        print(f"INFO {summary['entities']} entities summarised in {size} characters", flush=True)
+        check("reports run on the whole factory")
+
     # Run every part, so one engine run shows all problems instead of only the first.
     problems = []
     for part in (
@@ -295,6 +350,11 @@ rcon.print(helpers.table_to_json({{x1=x1,y1=y1,x2=x2,y2=y2}}))""")
         footprint,
         sites_count_rocks,
         plans,
+        words_for_status,
+        rates,
+        power,
+        stock,
+        real_base,
     ):
         try:
             part()
@@ -312,7 +372,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.100", root / "mods/factorio_llm_use_0.1.100"
+        PROJECT / "mod/factorio_llm_use_0.1.101", root / "mods/factorio_llm_use_0.1.101"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

@@ -5,6 +5,15 @@ local function safe(fn)
   if ok then return value end
 end
 
+local STATUS_NAMES = {}
+for name, value in pairs(defines.entity_status) do STATUS_NAMES[value] = name end
+
+-- The game's status as a word such as "no_power"; nil for entities without one, such as belts.
+function M.status(e)
+  local status = safe(function() return e.status end)
+  return status and (STATUS_NAMES[status] or tostring(status))
+end
+
 function M.remember(s, e)
   if e.unit_number then
     s.entity_refs = s.entity_refs or {}
@@ -18,7 +27,7 @@ function M.entity(e, detailed, s)
   local data = {name = e.name, type = e.type, unit_number = e.unit_number,
                 position = e.position, surface = e.surface.name, force = e.force.name,
                 direction = e.direction, quality = e.quality.name}
-  data.status = safe(function() return e.status end)
+  data.status = M.status(e)
   if e.type == "entity-ghost" then data.ghost_name = e.ghost_name end
   if e.type == "resource" then data.amount = e.amount end
   if e.type == "train-stop" then data.station_name = e.backer_name end

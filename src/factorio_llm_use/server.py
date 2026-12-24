@@ -118,6 +118,60 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("observe", locals_to_params(locals()))
 
     @server.tool()
+    async def area_summary(
+        surface: str = "nauvis",
+        area: dict[str, Any] | None = None,
+        names: list[str] | None = None,
+        types: list[str] | None = None,
+    ) -> str:
+        """Count machines by kind, recipe and status, with problems first. Start here, not observe.
+
+        One short answer for a whole area or, without an area, the whole surface. Problems such
+        as no_power, no_fuel or item_ingredient_shortage come with up to three example positions.
+        full_output means backed up, which is normal when nothing needs more. It is one moment:
+        for how much a line makes, use production_stats.
+        """
+        return await invoke("area_summary", locals_to_params(locals()))
+
+    @server.tool()
+    async def production_stats(
+        surface: str = "nauvis",
+        items: list[str] | None = None,
+        minutes: Literal[1, 10, 60, 600] = 10,
+        limit: int = 40,
+    ) -> str:
+        """Real items and fluids made and used per minute, averaged over the last minutes.
+
+        These are the game's production statistics for the whole surface and normal quality.
+        used counts what machines and labs consumed, not items placed as buildings. A negative
+        net means stock is being drained. Give items (or fluids) to see only those.
+        """
+        return await invoke("production_stats", locals_to_params(locals()))
+
+    @server.tool()
+    async def power_stats(surface: str = "nauvis") -> str:
+        """Real power per electric network: available, demanded and delivered megawatts.
+
+        Values are from the last tick; producers and consumers are one-minute averages.
+        satisfaction_percent below 100 means a shortage. Solar changes with the time of day.
+        """
+        return await invoke("power_stats", locals_to_params(locals()))
+
+    @server.tool()
+    async def item_stock(
+        surface: str = "nauvis",
+        items: list[str] | None = None,
+        area: dict[str, Any] | None = None,
+        limit: int = 60,
+    ) -> str:
+        """Total items in all chests and roboports, and how many robots each network has.
+
+        for_robots is the part robots can take. With items it also returns the three fullest
+        places for each. Items on belts, in machines or carried are not counted.
+        """
+        return await invoke("item_stock", locals_to_params(locals()))
+
+    @server.tool()
     async def inspect_entity(
         unit_number: int | None = None,
         name: str | None = None,
