@@ -91,6 +91,23 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["status"]["missing_items"], ["belt"])
         self.assertNotIn("brief", bridge.calls[-1][1])
 
+    async def test_requested_items_arrive_or_run_short_and_the_request_ends(self):
+        def state(have, stock, coming=0):
+            row = {"name": "pipe", "wanted": 9, "have": have, "in_network": stock, "coming": coming}
+            return {"items": [row], "free_slots": 5, "in_range": True}
+
+        for last, reason in ((state(9, 1), "done"), (state(4, 0), "short")):
+            bridge = ScriptedBridge(
+                request_items=[{}],
+                request_status=[state(0, 9), state(0, 0, 4), last],
+                cancel_requests=[state(0, 0)],
+            )
+            wanted = [{"name": "pipe", "count": 9}]
+            result = await self.call(bridge, "request_items", items=wanted)
+            self.assertEqual(result["reason"], reason)
+            self.assertEqual(bool(result["missing"]), reason == "short")
+            self.assertEqual(bridge.calls[-1][0], "cancel_requests")
+
     async def test_item_wait_times_out(self):
         bridge = ScriptedBridge(item_count=[{"count": 3}])
         result = await self.call(

@@ -177,6 +177,7 @@ class ModLuaTests(unittest.TestCase):
             "space",
             "resources",
             "belts",
+            "logistics",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -740,6 +741,53 @@ lab.item_request_proxy = add("item-request-proxy", "item-request-proxy", 1, 30, 
         self.assertEqual(
             (r["missing_items"][0]["name"], r["missing_items"][0]["needed"]), ("speed-module", 2)
         )
+
+    DELIVERY = """
+prototypes.quality = {normal = {name = "normal"}}
+player_force.character_logistic_requests = true
+network.all_logistic_robots, network.available_logistic_robots = 5, 5
+surface.find_logistic_network_by_position = function(p) return math.abs(p.x) < 25 and network or nil end
+sections, held = {{is_manual = true}}, {}
+-- Counts its sections live, as the game does.
+point = setmetatable({targeted_items_deliver = {}, get_section = function(i) return sections[i] end,
+  remove_section = function(i) table.remove(sections, i) return true end,
+  add_section = function() local s = {is_manual = true, slots = {}}
+    s.set_slot = function(i, v) s.slots[i] = v end sections[#sections + 1] = s return s end},
+  {__index = function(_, k) if k == "sections_count" then return #sections end error("unexpected " .. k) end})
+state.agent.get_requester_point = function() return point end
+state.agent.get_item_count = function(i) return held[i.name] or 0 end
+state.agent.get_main_inventory = function() return object_("LuaInventory", {count_empty_stacks = function() return 9 end}) end
+add("roboport", "roboport", 0, 0, {logistic_cell = object_("LuaLogisticCell", {logistic_radius = 25})})"""
+
+    def test_requested_items_are_asked_for_once_and_always_cleared(self):
+        self.lua.execute(self.DELIVERY)
+        self.lua.execute("stock['iron-plate'] = 40 held['iron-plate'] = 3")
+        r = self.call("logistics", "request_items", items=[{"name": "iron-plate", "count": 10}])
+        self.assertEqual(
+            r["items"],
+            [{"name": "iron-plate", "wanted": 10, "have": 3, "coming": 0, "in_network": 40}],
+        )
+        self.assertEqual(self.lua.eval("#sections"), 1)
+        self.assertEqual(self.lua.eval("sections[1].slots[1].min"), 10)
+        self.call("logistics", "cancel_requests")
+        self.assertEqual(self.lua.eval("#sections"), 0)
+        # A controller that vanished must not leave a standing request behind.
+        self.call("logistics", "request_items", items=[{"name": "iron-plate", "count": 10}])
+        self.lua.execute("game.tick = 1e6 require('lib.logistics').tick(state)")
+        self.assertEqual(self.lua.eval("#sections"), 0)
+
+    def test_requests_explain_why_nothing_can_be_delivered(self):
+        self.lua.execute(self.DELIVERY)
+        item = {"items": [{"name": "iron-plate", "count": 1}]}
+        self.lua.execute("state.agent.position = {x = 40, y = 0}")
+        with self.assertRaisesRegex(Exception, r"within 25 tiles of the roboport at 0.0, 0.0"):
+            self.call("logistics", "request_items", **item)
+        self.lua.execute("state.agent.position = {x = 0, y = 0} network.all_logistic_robots = 0")
+        with self.assertRaisesRegex(Exception, "no logistic robots"):
+            self.call("logistics", "request_items", **item)
+        self.lua.execute("player_force.character_logistic_requests = false")
+        with self.assertRaisesRegex(Exception, "logistic-robotics"):
+            self.call("logistics", "request_items", **item)
 
     BELT_LINES = """
 prototypes.recipe = {smelt = object_("LuaRecipePrototype", {categories = {"smelting"},

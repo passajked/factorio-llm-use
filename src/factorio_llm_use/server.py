@@ -317,6 +317,50 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await act("mine_entity", params, params.pop("wait_seconds"))
 
     @server.tool()
+    async def request_items(items: list[dict[str, Any]], timeout_seconds: float = 120) -> str:
+        """Have logistic robots bring items to the AI character, and wait for them.
+
+        items: [{name, count, quality?}]. count is how many the character should hold afterwards,
+        so items it already carries count. Stand still, clear of belts, inside delivery range:
+        that is about 25 tiles from a roboport, less than its building range. Robots only take
+        from provider, storage and buffer chests. The request always ends with this call.
+        Returns reason: done, short (the network has no more of what is missing), stalled
+        (nothing arrived for 45 seconds) or timeout, with missing listing what did not come.
+        """
+        seconds = min(max(timeout_seconds, 0), MAX_WAIT_SECONDS)
+
+        def missing(v: dict[str, Any]) -> list[dict[str, Any]]:
+            return [i for i in v["items"] or [] if i["have"] < i["wanted"]]
+
+        def exhausted(v: dict[str, Any]) -> bool:
+            return all(i["in_network"] == 0 and i["coming"] == 0 for i in missing(v))
+
+        await read("request_items", {"items": items, "seconds": seconds})
+        try:
+            reason, value, waited = await poll(
+                lambda: read("request_status"),
+                lambda v: not missing(v) or exhausted(v),
+                lambda v: [(i["have"], i["in_network"]) for i in v["items"]],
+                seconds,
+                45,
+                1,
+            )
+        finally:
+            last = await read("cancel_requests")
+        left = missing(value)
+        result = {
+            "reason": "short" if reason == "done" and left else reason,
+            "waited_seconds": round(waited, 1),
+            "delivered": [{"name": i["name"], "have": i["have"]} for i in value["items"]],
+            "missing": left,
+        }
+        if left:
+            result["free_slots"] = last["free_slots"]
+            result["in_range"] = last["in_range"]
+            result["idle_robots"] = last.get("idle_robots")
+        return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+
+    @server.tool()
     async def craft(
         recipe: str, count: int = 1, quality: str | None = None, wait_seconds: float = 0
     ) -> str:

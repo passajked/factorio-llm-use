@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.107"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.108"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -439,6 +439,65 @@ s.find_entity('steel-chest',{{-15.5,51.5}}).insert{{name='coal',count=1000}} rco
         assert coal[0]["farthest"]["y"] == 55.5, coal
         check("coal blocking a science line is found, with the chest it comes from")
 
+    def deliveries():
+        """Logistic robots bring items to the character, and every request ends."""
+        lua(f"""local s=game.surfaces['{name}'] local a=remote.call('factorio_llm_use','get_agent')
+a.force.technologies['logistic-robotics'].researched=true
+s.find_entity('storage-chest',{{4.5,0.5}}).insert{{name='iron-gear-wheel',count=60}}
+rcon.print('{{}}')""")
+        home = lua("""local a=remote.call('factorio_llm_use','get_agent')
+rcon.print(helpers.table_to_json({surface=a.surface.name,x=a.position.x,y=a.position.y}))""")
+
+        def put(surface, x, y):
+            lua(f"""local a=remote.call('factorio_llm_use','get_agent')
+assert(a.teleport({{{x},{y}}},game.surfaces['{surface}'])) rcon.print('{{}}')""")
+
+        def sections():
+            return lua("""local a=remote.call('factorio_llm_use','get_agent')
+rcon.print(helpers.table_to_json({n=a.get_requester_point().sections_count,
+gears=a.get_item_count('iron-gear-wheel')}))""")
+
+        def refused(words):
+            try:
+                mcp.tool("request_items", items=[{"name": "iron-gear-wheel", "count": 30}])
+            except RuntimeError as exc:
+                assert words in str(exc), exc
+                return
+            raise AssertionError(f"expected: {words}")
+
+        try:
+            put(name, 8, -6)
+            refused("no logistic robots")
+            lua(f"""game.surfaces['{name}'].find_entities_filtered{{type='roboport'}}[1].insert{{
+name='logistic-robot',count=10}} rcon.print('{{}}')""")
+            put(name, 40, -20)
+            refused("Out of delivery range")
+            check("requests that cannot work are refused with the reason")
+            put(name, 8, -6)
+            start = sections()["gears"]
+            lua("game.speed=4 rcon.print('{}')")
+            first = mcp.tool(
+                "request_items", items=[{"name": "iron-gear-wheel", "count": start + 30}]
+            )
+            print("INFO delivery:", json.dumps(first), flush=True)
+            assert first["reason"] == "done", first
+            now = sections()
+            assert now["gears"] >= start + 30 and now["n"] == 0, now
+            check("logistic robots bring items to the character")
+            more = mcp.tool(
+                "request_items", items=[{"name": "iron-gear-wheel", "count": start + 500}]
+            )
+            print("INFO delivery:", json.dumps(more), flush=True)
+            assert more["reason"] == "short" and more["missing"], more
+            now = sections()
+            assert now["n"] == 0 and now["gears"] >= start + 60, now
+            time.sleep(1)
+            assert sections()["gears"] == now["gears"]
+            check("a request for too much brings what there is and then ends")
+        finally:
+            lua("game.speed=1 rcon.print('{}')")
+            put(home["surface"], home["x"], home["y"])
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -635,6 +694,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         batching,
         mines,
         belts,
+        deliveries,
         patches,
         real_base,
     )
@@ -657,7 +717,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.107", root / "mods/factorio_llm_use_0.1.107"
+        PROJECT / "mod/factorio_llm_use_0.1.108", root / "mods/factorio_llm_use_0.1.108"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

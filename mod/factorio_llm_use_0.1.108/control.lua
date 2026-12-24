@@ -6,6 +6,7 @@ local stats = require("lib.stats")
 local space = require("lib.space")
 local resources = require("lib.resources")
 local belts = require("lib.belts")
+local logistics = require("lib.logistics")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -15,7 +16,7 @@ end
 local operations = {}
 for _, group in ipairs({agent.operations, world.operations, blueprints.operations,
                          robots.operations, stats.operations, space.operations,
-                         resources.operations, belts.operations}) do
+                         resources.operations, belts.operations, logistics.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 -- Several quick operations in one request, in order and in one game tick. Each keeps its own
@@ -46,7 +47,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.107", factorio_version = script.active_mods.base,
+  return {version = "0.1.108", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()
@@ -89,7 +90,11 @@ end)
 
 script.on_init(function() agent.initialize(state()) end)
 script.on_configuration_changed(function() agent.initialize(state()) end)
-script.on_event(defines.events.on_tick, function() agent.tick(state()) end)
+script.on_event(defines.events.on_tick, function()
+  local s = state()
+  agent.tick(s)
+  logistics.tick(s)
+end)
 script.on_event(defines.events.on_script_path_request_finished, function(event)
   agent.path_finished(state(), event)
 end)

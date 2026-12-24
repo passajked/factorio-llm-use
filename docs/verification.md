@@ -92,6 +92,11 @@ on exactly the belts and lanes that it named, through a side-load, a curve, an u
 chained splitters and side-loaded underground ends. It also found coal blocking a science line and
 the chest it came from. Loaders, linked belts and stacked items on belts were not tried.
 
+Deliveries to the character (0.1.108) ran in the headless engine: robots brought 30 items, a request
+for more than the network held ended as short, and no request was left behind. Requests without
+robots or out of delivery range were refused with the reason. A full inventory, other qualities and
+walking away during a delivery were not tried.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.
