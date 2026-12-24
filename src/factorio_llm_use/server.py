@@ -525,6 +525,32 @@ def create_server(bridge: Bridge) -> MCPServer:
         """
         return await invoke("robot_upgrade", locals_to_params(locals()))
 
+    @server.tool()
+    async def robot_modules(
+        modules: list[str | dict[str, Any]] | None = None,
+        area: dict[str, Any] | None = None,
+        names: list[str] | None = None,
+        types: list[str] | None = None,
+        unit_numbers: list[int] | None = None,
+        positions: list[dict[str, float]] | None = None,
+        surface: str | None = None,
+        replace: bool = True,
+        cancel: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Have robots put modules into labs, machines, drills, silos or beacons. No walking needed.
+
+        modules is the layout every target should end up with: ["productivity-module"] fills all
+        slots, [{"name": "speed-module", "count": 1}, "productivity-module"] mixes them, and []
+        takes all modules out. Slots that are already right are left alone. replace=false only
+        fills empty slots. Old modules fly to storage, arriving shortly after the wait is done.
+        Pick targets by unit_numbers, positions, or an area with names or types, such as
+        types=["lab"]. cancel=true drops pending module requests. Compare to_insert with
+        in_network before waiting, then use wait_for with condition="construction". refused
+        lists machines whose recipe or type forbids the module.
+        """
+        return await invoke("robot_modules", locals_to_params(locals()))
+
     batchable = {
         tool.__name__: arguments_model(tool)
         for tool in (
@@ -533,6 +559,7 @@ def create_server(bridge: Bridge) -> MCPServer:
             place_entity,
             robot_deconstruct,
             robot_upgrade,
+            robot_modules,
         )
     }
 
@@ -543,7 +570,8 @@ def create_server(bridge: Bridge) -> MCPServer:
         """Run many quick changes in one call. Use this whenever there are two or more.
 
         Each step is {"tool": ..., "args": {...}}, with the same args as that tool. Tools:
-        configure_entity, transfer_items, place_entity, robot_deconstruct, robot_upgrade.
+        configure_entity, transfer_items, place_entity, robot_deconstruct, robot_upgrade,
+        robot_modules.
         Add "each": [{...}, ...] to repeat a step with a few args changed, for example
         {"tool": "configure_entity", "args": {"slot_limit": 2},
          "each": [{"unit_number": 11}, {"unit_number": 12}]}.
@@ -562,8 +590,9 @@ def create_server(bridge: Bridge) -> MCPServer:
     ) -> str:
         """Count unfinished robot work and explain what holds it up.
 
-        Lists ghosts, removals and upgrades left, missing items per robot network, robot counts,
-        and targets outside robot range. Without an area it covers the whole surface.
+        Lists ghosts, removals, upgrades and item deliveries left, missing items per robot
+        network, robot counts, and targets outside robot range. Without an area it covers the
+        whole surface.
         """
         return await invoke("construction_status", locals_to_params(locals()))
 

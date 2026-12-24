@@ -144,6 +144,140 @@ M.operations.robot_upgrade = function(s, p)
   return result
 end
 
+-- The wanted module for each slot, from entries like "speed-module" or {name, quality, count}.
+-- An entry without a count takes all remaining slots.
+local function module_layout(wanted, slots)
+  local layout = {}
+  for _, entry in ipairs(wanted) do
+    for _ = 1, math.min(entry.count or slots, slots - #layout) do layout[#layout + 1] = entry end
+  end
+  return layout
+end
+
+local function add_plan(plans, name, quality, inventory, slot)
+  local id = name .. "|" .. quality
+  if not plans[id] then
+    plans[id] = {id = {name = name, quality = quality}, items = {in_inventory = {}}}
+    plans[#plans + 1] = plans[id]
+  end
+  table.insert(plans[id].items.in_inventory, {inventory = inventory, stack = slot - 1, count = 1})
+end
+
+-- What an existing request asks for outside the module slots, such as fuel, stays as it is.
+local function other_requests(plan, inventory)
+  local kept = {}
+  for _, entry in pairs(plan or {}) do
+    local places = {}
+    for _, place in pairs(entry.items.in_inventory or {}) do
+      if place.inventory ~= inventory then places[#places + 1] = place end
+    end
+    if #places > 0 or entry.items.grid_count then
+      kept[#kept + 1] = {id = entry.id, items = {in_inventory = places, grid_count = entry.items.grid_count}}
+    end
+  end
+  return kept
+end
+
+-- Same as choosing modules in a machine's window from the map: robots bring the new ones and
+-- take the old ones to storage.
+M.operations.robot_modules = function(s, p)
+  local surface, force = world.surface(s, p), own_force(s, p)
+  assert(some(p.unit_numbers) or some(p.positions) or (p.area and (some(p.names) or some(p.types))),
+    "Give unit_numbers, positions, or an area with names or types")
+  assert(p.cancel or type(p.modules) == "table", "modules is required; [] removes all modules")
+  local wanted = {}
+  for i, entry in ipairs(p.modules or {}) do
+    local module = type(entry) == "string" and {name = entry} or entry
+    local item = prototypes.item[module.name or ""]
+    assert(item and item.type == "module", "Not a module: " .. tostring(module.name))
+    assert(not module.count or (module.count > 0 and module.count % 1 == 0), "count must be a whole number")
+    wanted[i] = {name = module.name, quality = module.quality or "normal", count = module.count}
+  end
+  local replace = p.replace ~= false
+  local result = report()
+  result.dry_run, result.cancel = p.dry_run or false, p.cancel or false
+  result.already_right, result.without_module_slots, result.refused_examples = 0, 0, {}
+  local insert_counts, remove_counts, network = {}, {}, nil
+  for _, entity in ipairs(collect(s, {unit_numbers = p.unit_numbers, positions = p.positions, area = p.area,
+                                      names = p.names, types = p.types}, surface, force)) do
+    local slots = entity.force == force and entity.get_module_inventory() or nil
+    if not slots or #slots == 0 then result.without_module_slots = result.without_module_slots + 1
+    else
+      count_target(result, entity, force)
+      network = network or surface.find_logistic_networks_by_construction_area(entity.position, force)[1]
+      local inventory = slots.index
+      local insert, remove, problem = {}, {}, nil
+      if not p.cancel then
+        local layout = module_layout(wanted, #slots)
+        for slot = 1, #slots do
+          local now, want = slots[slot], layout[slot]
+          local has = now.valid_for_read
+          local same = has and want and now.name == want.name and now.quality.name == want.quality
+          if not same and (replace or not has) then
+            if want then
+              if not now.can_set_stack{name = want.name, quality = want.quality, count = 1} then
+                problem = want.name .. " is not allowed here"
+              end
+              add_plan(insert, want.name, want.quality, inventory, slot)
+            end
+            if has and (want or replace) then
+              add_plan(remove, now.name, now.quality.name, inventory, slot)
+            end
+          end
+        end
+      end
+      local proxy = entity.item_request_proxy
+      local had_request = false
+      if proxy then
+        for _, plan in ipairs{proxy.insert_plan, proxy.removal_plan} do
+          for _, entry in pairs(plan) do
+            for _, place in pairs(entry.items.in_inventory or {}) do
+              had_request = had_request or place.inventory == inventory
+            end
+          end
+        end
+      end
+      if problem then
+        result.refused = result.refused + 1
+        if #result.refused_examples < 5 then
+          result.refused_examples[#result.refused_examples + 1] =
+            {name = entity.name, position = entity.position, reason = problem}
+        end
+      elseif #insert == 0 and #remove == 0 and not had_request then
+        result.already_right = result.already_right + 1
+      else
+        for counts, plans in pairs{[insert_counts] = insert, [remove_counts] = remove} do
+          for _, plan in ipairs(plans) do
+            local id = plan.id.name .. "|" .. plan.id.quality
+            counts[id] = counts[id] or {name = plan.id.name, quality = plan.id.quality, count = 0}
+            counts[id].count = counts[id].count + #plan.items.in_inventory
+          end
+        end
+        if not p.dry_run then
+          local inserts = proxy and other_requests(proxy.insert_plan, inventory) or {}
+          local removals = proxy and other_requests(proxy.removal_plan, inventory) or {}
+          for _, plan in ipairs(insert) do inserts[#inserts + 1] = {id = plan.id, items = plan.items} end
+          for _, plan in ipairs(remove) do removals[#removals + 1] = {id = plan.id, items = plan.items} end
+          if proxy then proxy.destroy() end
+          if #inserts > 0 or #removals > 0 then
+            assert(surface.create_entity{name = "item-request-proxy", position = entity.position,
+              force = force, target = entity, modules = inserts, removal_plan = removals},
+              "The game refused a module request")
+          end
+          result.marked = result.marked + 1
+        end
+      end
+    end
+  end
+  result.to_insert, result.to_remove = {}, {}
+  for _, entry in pairs(insert_counts) do
+    entry.in_network = network and network.get_item_count{name = entry.name, quality = entry.quality} or nil
+    result.to_insert[#result.to_insert + 1] = entry
+  end
+  for _, entry in pairs(remove_counts) do result.to_remove[#result.to_remove + 1] = entry end
+  return result
+end
+
 local function item_for(prototype)
   local list = prototype and prototype.items_to_place_this
   return list and list[1]
@@ -162,15 +296,18 @@ M.operations.construction_status = function(s, p)
     to_deconstruct = surface.count_entities_filtered(filter{to_be_deconstructed = true}),
     to_upgrade = surface.count_entities_filtered(filter{to_be_upgraded = true, force = force}),
   }
+  -- Deliveries of modules, fuel and other items into finished machines.
+  result.item_requests = surface.count_entities_filtered(filter{type = "item-request-proxy", force = force})
   result.remaining = result.ghosts + result.tile_ghosts + result.to_deconstruct + result.to_upgrade
+    + result.item_requests
   if p.brief then return result end
 
   local networks, order = {}, {}
   result.outside_robot_range, result.outside_examples, result.ghosts_by_name = 0, {}, {}
   local hub = surface.platform and surface.platform.hub
-  local function need(entity, prototype, quality)
+  local function need(entity, prototype, quality, delivery)
+    local item = delivery or item_for(prototype)
     if hub then
-      local item = item_for(prototype)
       local entry = networks.hub
       if not entry then
         entry = {hub = true, needs = {}, network = {network_id = "platform hub",
@@ -195,7 +332,6 @@ M.operations.construction_status = function(s, p)
       end
       return
     end
-    local item = item_for(prototype)
     local chosen = covering[1]
     if item then
       for _, network in ipairs(covering) do
@@ -222,6 +358,11 @@ M.operations.construction_status = function(s, p)
   for _, entity in pairs(surface.find_entities_filtered(filter{to_be_upgraded = true, force = force})) do
     local prototype, quality = entity.get_upgrade_target()
     need(entity, prototype, quality and quality.name or "normal")
+  end
+  for _, proxy in pairs(surface.find_entities_filtered(filter{type = "item-request-proxy", force = force})) do
+    for _, request in pairs(proxy.item_requests) do
+      need(proxy, nil, request.quality, {name = request.name, count = request.count})
+    end
   end
   for _, entity in pairs(surface.find_entities_filtered(filter{to_be_deconstructed = true})) do
     need(entity, nil, "normal")

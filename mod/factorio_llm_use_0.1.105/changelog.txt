@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.105
+Date: 2026-12-24
+  Features:
+    - Construction robots can deliver, swap and remove modules in labs, machines and beacons.
+    - Construction status counts pending item deliveries and the items they lack.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.104
 Date: 2026-12-24
   Bugfixes:

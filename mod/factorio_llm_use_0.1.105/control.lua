@@ -18,7 +18,7 @@ end
 -- Several quick operations in one request, in order and in one game tick. Each keeps its own
 -- checks. A failed step changes nothing itself and does not undo the steps before it.
 local BATCHABLE = {configure_entity = true, transfer_items = true, place_entity = true,
-                   robot_deconstruct = true, robot_upgrade = true}
+                   robot_deconstruct = true, robot_upgrade = true, robot_modules = true}
 local MAX_STEPS = 200
 operations.batch = function(s, p)
   assert(type(p.steps) == "table" and #p.steps > 0, "steps are required")
@@ -43,7 +43,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.104", factorio_version = script.active_mods.base,
+  return {version = "0.1.105", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()

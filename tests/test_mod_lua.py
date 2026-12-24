@@ -632,6 +632,106 @@ hub.cargo_hatches[1] = object_("LuaCargoHatch", {is_output_compatible = true, bu
         self.assertEqual(status["missing_items"][0]["needed"], 4)
         self.assertEqual(status["missing_items"][0]["in_network"], 3)
 
+    MODULES = """
+for _, n in ipairs{"productivity-module", "speed-module"} do prototypes.item[n] = {name = n, type = "module"} end
+function machine(kind, name, x, held, refuses)
+  local slots = {length = #held, index = 4}
+  for i, module in ipairs(held) do
+    slots[i] = {valid_for_read = module ~= "", name = module, quality = {name = "normal"},
+      can_set_stack = function(stack) return stack.name ~= refuses end}
+  end
+  local e
+  e = add(name, kind, x, 30, {get_module_inventory = function() return slots.length > 0 and setmetatable(slots,
+    {__len = function() return slots.length end}) or nil end})
+  return e
+end
+made = {}
+rawset_create = function(p)
+  made[#made + 1] = p
+  local proxy = add("item-request-proxy", "item-request-proxy", p.position.x, p.position.y,
+    {insert_plan = p.modules, removal_plan = p.removal_plan, item_requests = {{name = "speed-module", quality = "normal", count = 2}}})
+  proxy_of = proxy
+  return proxy
+end
+surface.create_entity = rawset_create"""
+
+    def modules(self, modules=None, **params):
+        return self.call("robots", "robot_modules", modules=modules, area=self.AREA, **params)
+
+    def test_modules_are_swapped_only_where_they_differ(self):
+        self.lua.execute(self.MODULES)
+        self.lua.execute(
+            "machine('lab','lab',1,{'speed-module','productivity-module'}) machine('lab','lab',5,"
+            "{'productivity-module','productivity-module'}) machine('lab','lab',9,{'',''}) stock['productivity-module']=2"
+        )
+        r = self.modules(["productivity-module"], types=["lab"], dry_run=True)
+        self.assertEqual((r["matched"], r["already_right"], r["marked"]), (3, 1, 0))
+        self.assertEqual((r["to_insert"][0]["count"], r["to_insert"][0]["in_network"]), (3, 2))
+        self.assertEqual(
+            (r["to_remove"][0]["name"], r["to_remove"][0]["count"]), ("speed-module", 1)
+        )
+        self.assertEqual(self.lua.eval("#made"), 0)
+        self.assertEqual(self.modules(["productivity-module"], types=["lab"])["marked"], 2)
+        first = plain(self.lua.eval("made[1]"))
+        self.assertEqual(
+            first["modules"][0]["items"]["in_inventory"], [{"inventory": 4, "stack": 0, "count": 1}]
+        )
+        self.assertEqual(first["removal_plan"][0]["id"]["name"], "speed-module")
+
+    def test_module_layouts_filling_gaps_and_clearing(self):
+        self.lua.execute(self.MODULES)
+        self.lua.execute(
+            "machine('assembling-machine','assembling-machine-2',1,{'speed-module','','',''})"
+        )
+        mixed = [{"name": "productivity-module", "count": 1}, "speed-module"]
+        r = self.modules(mixed, names=["assembling-machine-2"], dry_run=True)
+        self.assertEqual(
+            {e["name"]: e["count"] for e in r["to_insert"]},
+            {"productivity-module": 1, "speed-module": 3},
+        )
+        r = self.modules(
+            ["productivity-module"], names=["assembling-machine-2"], replace=False, dry_run=True
+        )
+        self.assertEqual((r["to_insert"][0]["count"], r["to_remove"]), (3, {}))
+        r = self.modules([], names=["assembling-machine-2"], dry_run=True)
+        self.assertEqual((r["to_insert"], r["to_remove"][0]["count"]), ({}, 1))
+
+    def test_module_refusals(self):
+        self.lua.execute(self.MODULES)
+        self.lua.execute(
+            "machine('lab','lab',1,{''},'productivity-module') machine('lab','lab',5,{})"
+        )
+        r = self.modules(["productivity-module"], types=["lab"])
+        self.assertEqual((r["refused"], r["marked"], r["without_module_slots"]), (1, 0, 1))
+        self.assertIn("not allowed", r["refused_examples"][0]["reason"])
+        with self.assertRaisesRegex(Exception, "Not a module: iron-plate"):
+            self.modules(["iron-plate"], types=["lab"])
+        with self.assertRaisesRegex(Exception, "area with names or types"):
+            self.modules(["speed-module"])
+
+    def test_module_requests_keep_other_deliveries_and_can_be_cancelled(self):
+        self.lua.execute(self.MODULES)
+        self.lua.execute("""
+fuel = {id = {name = "iron-plate"}, items = {in_inventory = {{inventory = 1, stack = 0, count = 5}}}}
+old = {id = {name = "speed-module"}, items = {in_inventory = {{inventory = 4, stack = 0, count = 1}}}}
+lab = machine('lab','lab',1,{''})
+lab.item_request_proxy = add("item-request-proxy", "item-request-proxy", 1, 30, {insert_plan = {fuel, old},
+  removal_plan = {}, destroy = function() gone = true end})""")
+        self.assertEqual(self.modules(cancel=True, types=["lab"])["marked"], 1)
+        kept = plain(self.lua.eval("made[1].modules"))
+        self.assertEqual([k["id"]["name"] for k in kept], ["iron-plate"])
+        self.assertTrue(self.lua.eval("gone"))
+
+    def test_status_counts_item_deliveries(self):
+        self.lua.execute(self.MODULES)
+        self.lua.execute("machine('lab','lab',1,{'',''})")
+        self.modules(["speed-module"], types=["lab"])
+        r = self.call("robots", "construction_status", area=self.AREA)
+        self.assertEqual((r["item_requests"], r["remaining"]), (1, 1))
+        self.assertEqual(
+            (r["missing_items"][0]["name"], r["missing_items"][0]["needed"]), ("speed-module", 2)
+        )
+
     def test_status_explains_ghosts_out_of_range(self):
         self.lua.execute(
             "for _,x in ipairs{1,2,70} do add('entity-ghost','entity-ghost',x,1,"

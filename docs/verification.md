@@ -71,13 +71,17 @@ without access to the game.
 
 The space checks (`--only-space`) passed on 2026-12-24 with 0.1.104 on Factorio 2.1.28 and a
 copy of a factory save: platform creation, cargo by rocket, building on a platform, requests,
-routes, and the AI character travelling to a platform and down to Vulcanus. Not covered yet:
+routes, and the AI character travelling to a platform and down to Vulcanus. Not covered yet by the space checks:
 flying with thrusters, the trip back, deliveries to a landing pad, automatic silo loading and
 platform power figures.
 
 `tests/test_mod_lua.py` runs the mod's Lua against a
 stand-in that rejects names missing from the runtime API; it needs `lupa` and is skipped
 without it.
+
+Module delivery by robots (0.1.105) passed in the headless engine on GitHub: filling, swapping,
+clearing, and refusing a module that a recipe forbids. Rocket silos, beacons and platforms
+were not tried.
 
 ## On GitHub
 

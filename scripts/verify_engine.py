@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.104"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.105"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -203,6 +203,67 @@ rcon.print(helpers.table_to_json(out))""")
         count = lua(f"""rcon.print(helpers.table_to_json({{n=game.surfaces['{name}'].
     count_entities_filtered{{name='steel-furnace'}}}}))""")
         check("robots upgrade furnaces", waited["reason"] == "done" and count["n"] == 2)
+
+    def modules():
+        lua(f"""local s=game.surfaces['{name}'] local f=remote.call('factorio_llm_use','get_agent').force
+s.create_entity{{name='lab',position={{-15.5,-20.5}},force=f}}
+local gears=s.create_entity{{name='assembling-machine-2',position={{-20.5,-20.5}},force=f}}
+gears.set_recipe('iron-gear-wheel')
+local chests=s.create_entity{{name='assembling-machine-2',position={{-25.5,-20.5}},force=f}}
+chests.set_recipe('iron-chest')
+local store=s.find_entity('storage-chest',{{4.5,0.5}})
+store.insert{{name='productivity-module',count=8}} store.insert{{name='speed-module',count=8}}
+rcon.print('{{}}')""")
+        spot = area(-28, -23, -13, -18)
+
+        def held():
+            return lua(f"""local r={{}} for _,e in pairs(game.surfaces['{name}'].find_entities_filtered{{
+area={{{{-28,-23}},{{-13,-18}}}},type={{'lab','assembling-machine'}}}}) do local n={{}}
+for _,m in pairs(e.get_module_inventory().get_contents()) do n[m.name]=m.count end
+r[tostring(e.position.x)]=n end rcon.print(helpers.table_to_json(r))""")
+
+        def order(layout, **options):
+            done = mcp.tool("robot_modules", modules=layout, area=spot, **options, **where)
+            left = mcp.tool(
+                "wait_for",
+                condition="construction",
+                area=spot,
+                timeout_seconds=20,
+                stall_seconds=20,
+                **where,
+            )
+            assert left["reason"] == "done", (done, left)
+            return done, held()
+
+        machines = ["lab", "assembling-machine-2"]
+        done, now = order(["productivity-module"], names=machines)
+        # Iron chests are not an intermediate product, so the game forbids productivity there.
+        assert done["marked"] == 2 and done["refused"] == 1, done
+        assert now["-15.5"] == {"productivity-module": 2}, now
+        assert now["-20.5"] == {"productivity-module": 2} and not now["-25.5"], now
+        check("robots deliver modules, and forbidden ones are refused")
+        mixed = [{"name": "speed-module", "count": 1}, "productivity-module"]
+        done, now = order(mixed, types=["lab"])
+        assert now["-15.5"] == {"speed-module": 1, "productivity-module": 1}, (done, now)
+        assert (
+            mcp.tool("robot_modules", modules=mixed, area=spot, types=["lab"], **where)[
+                "already_right"
+            ]
+            == 1
+        )
+        check("robots swap single modules and leave right ones alone")
+        done, now = order([], names=machines)
+        assert not any(now.values()), (done, now)
+        # The machine is done before the robots have flown the old modules back to storage.
+        deadline = time.monotonic() + 15
+        while True:
+            stock = mcp.tool("item_stock", items=["productivity-module", "speed-module"], **where)
+            totals = {i["name"]: i["total"] for i in stock["items"]}
+            if totals == {"productivity-module": 8, "speed-module": 8}:
+                break
+            assert time.monotonic() < deadline, stock
+            time.sleep(0.5)
+        check("robots take modules out and none are lost")
 
     def radar():
         # Ghosts are only placed where the map is visible right now; give the radar time to start.
@@ -381,6 +442,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         recipe,
         removal,
         upgrade,
+        modules,
         radar,
         footprint,
         sites_count_rocks,
@@ -411,7 +473,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.104", root / "mods/factorio_llm_use_0.1.104"
+        PROJECT / "mod/factorio_llm_use_0.1.105", root / "mods/factorio_llm_use_0.1.105"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
