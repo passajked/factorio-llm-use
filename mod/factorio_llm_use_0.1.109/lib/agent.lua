@@ -1,10 +1,11 @@
 local world = require("lib.world")
 local M = {operations = {}}
 
-local function alive(s)
-  assert(s.agent and s.agent.valid and s.agent.health > 0, "AI character is absent or dead")
-  return s.agent
-end
+local RESPAWN_TICKS = 600
+-- While travelling the character can be out of sight for a while without being dead.
+local LOST_TICKS = 36000
+
+local alive = world.character
 
 local function stop(s, status, detail)
   if s.agent and s.agent.valid then
@@ -20,16 +21,60 @@ local function stop(s, status, detail)
   end
 end
 
-function M.initialize(s)
-  if s.spawned then return end
+-- Returns nil when there is no room: this also runs every tick, where an error stops the game.
+local function spawn(s)
   local surface = game.surfaces.nauvis or game.surfaces[1]
   local force = game.forces.player
-  local pos = surface.find_non_colliding_position("character", force.get_spawn_position(surface), 32, 0.5)
-  assert(pos, "No free space for the AI character near spawn")
-  local character = surface.create_entity{name = "character", position = pos, force = force}
-  assert(character, "Could not create AI character")
+  local pos = surface.find_non_colliding_position("character", force.get_spawn_position(surface), 200, 0.5)
+  local character = pos and surface.create_entity{name = "character", position = pos, force = force}
+  if not character then return nil end
   character.name_tag = "LLM engineer"
-  s.agent, s.spawned = character, true
+  s.agent, s.spawned, s.respawn_tick, s.missing_since = character, true, nil, nil
+  return character
+end
+
+function M.initialize(s)
+  if s.spawned then return end
+  assert(spawn(s), "No free space for the AI character near spawn")
+end
+
+local function lost(s, death)
+  stop(s, "failed", "Character died")
+  death.tick = game.tick
+  s.last_death, s.respawn_tick = death, game.tick + RESPAWN_TICKS
+  s.agent, s.trip, s.requests, s.missing_since = nil, nil, nil, nil
+end
+
+-- The body keeps everything the character carried.
+function M.died(s, event)
+  local e = event.entity
+  if not (s.agent and s.agent.valid and e.unit_number == s.agent.unit_number) then return end
+  local cause = event.cause
+  lost(s, {surface = e.surface.name, position = {x = e.position.x, y = e.position.y},
+           cause = cause and cause.valid and cause.name or nil})
+end
+
+-- Bring the character back a few seconds after it died, like a player.
+local function revive(s)
+  if s.respawn_tick then
+    if game.tick >= s.respawn_tick and not spawn(s) then s.respawn_tick = game.tick + RESPAWN_TICKS end
+    return
+  end
+  s.missing_since = s.missing_since or game.tick
+  if not s.trip or game.tick - s.missing_since > LOST_TICKS then lost(s, {note = "It vanished without a body"}) end
+end
+
+local function last_death(s)
+  local death = s.last_death
+  if not death then return nil end
+  local surface = death.surface and game.surfaces[death.surface]
+  local body = surface and surface.find_entities_filtered{type = "character-corpse",
+    position = death.position, radius = 2}[1]
+  local held = body and body.get_inventory(defines.inventory.character_corpse)
+  return {seconds_ago = math.floor((game.tick - death.tick) / 60), surface = death.surface,
+          position = death.position, cause = death.cause, note = death.note,
+          body = body and {name = body.name, position = body.position} or nil,
+          items_in_body = held and held.get_contents() or nil}
 end
 
 local function distance(a, b)
@@ -82,7 +127,8 @@ M.operations.agent_status = function(s)
           crafting_queue = a.crafting_queue,
           action = s.action and {id = s.action.id, type = s.action.type, status = s.action.status} or nil,
           last_action = s.last_action and {id = s.last_action.id, type = s.last_action.type,
-                          status = s.last_action.status, detail = s.last_action.detail} or nil}
+                          status = s.last_action.status, detail = s.last_action.detail} or nil,
+          last_death = last_death(s)}
 end
 
 M.operations.move_to = function(s, p)
@@ -310,9 +356,10 @@ end
 
 function M.tick(s)
   if not s.spawned then M.initialize(s) end
+  if not (s.agent and s.agent.valid) then revive(s) return end
+  s.missing_since = nil
   local action = s.action
   if not action then return end
-  if not s.agent or not s.agent.valid or s.agent.health <= 0 then stop(s, "failed", "Character died") return end
   local a = s.agent
   if game.tick - (s.heartbeat or action.started_tick) > 600 then
     if action.type == "craft" then M.operations.cancel_action(s) end

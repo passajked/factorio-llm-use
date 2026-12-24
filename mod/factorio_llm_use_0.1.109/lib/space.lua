@@ -245,7 +245,7 @@ local function not_travelling(s)
 end
 
 local function ready_to_board(s, silo)
-  local a = assert(s.agent and s.agent.valid and s.agent, "AI character is absent or dead")
+  local a = world.character(s)
   not_travelling(s)
   assert(not s.action, "Another action is running; inspect or cancel it first")
   assert(a.surface == silo.surface and a.can_reach_entity(silo), "Walk next to the silo first")

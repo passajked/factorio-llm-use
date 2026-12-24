@@ -1,4 +1,12 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.109
+Date: 2026-12-24
+  Features:
+    - The AI character returns near spawn ten seconds after it dies, with an empty inventory.
+    - Its status tells where and how it died and what its body still holds.
+  Bugfixes:
+    - Reports no longer fail while the AI character is dead.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.108
 Date: 2026-12-24
   Features:

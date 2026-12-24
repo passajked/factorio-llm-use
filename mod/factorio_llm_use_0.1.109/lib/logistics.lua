@@ -4,10 +4,7 @@ local M = {operations = {}}
 local MAX_ITEMS = 40
 local MAX_TICKS = 11 * 60 * 60
 
-local function character(s)
-  assert(s.agent and s.agent.valid and s.agent.health > 0, "AI character is absent or dead")
-  return s.agent
-end
+local character = require("lib.world").character
 
 local function quality(entry) return entry.quality or "normal" end
 

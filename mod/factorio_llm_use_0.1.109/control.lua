@@ -47,7 +47,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.108", factorio_version = script.active_mods.base,
+  return {version = "0.1.109", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()
@@ -92,9 +92,12 @@ script.on_init(function() agent.initialize(state()) end)
 script.on_configuration_changed(function() agent.initialize(state()) end)
 script.on_event(defines.events.on_tick, function()
   local s = state()
+  if s.trip and game.tick % 60 == 0 then space.refind(s) end
   agent.tick(s)
   logistics.tick(s)
 end)
+script.on_event(defines.events.on_entity_died, function(event) agent.died(state(), event) end,
+  {{filter = "type", type = "character"}})
 script.on_event(defines.events.on_script_path_request_finished, function(event)
   agent.path_finished(state(), event)
 end)

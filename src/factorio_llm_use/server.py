@@ -149,7 +149,12 @@ def create_server(bridge: Bridge) -> MCPServer:
 
     @server.tool()
     async def get_agent_status() -> str:
-        """Read the independent AI character's actual inventory, position and action."""
+        """Read the independent AI character's actual inventory, position and action.
+
+        After a death it returns by itself after ten seconds, near spawn on Nauvis, with an empty
+        inventory. last_death then says where, how, and what the body still holds. Walk there and
+        use mine_entity with name "character-corpse" and its position to get everything back.
+        """
         return await invoke("agent_status")
 
     @server.tool()

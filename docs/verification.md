@@ -97,6 +97,10 @@ for more than the network held ended as short, and no request was left behind. R
 robots or out of delivery range were refused with the reason. A full inventory, other qualities and
 walking away during a delivery were not tried.
 
+Death and return (0.1.109) ran in the headless engine: a killed character came back after ten
+seconds, reports kept working meanwhile, and mining the body returned every item. A death while
+travelling or on another planet was only tried against the stand-in.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

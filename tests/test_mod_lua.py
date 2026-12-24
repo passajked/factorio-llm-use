@@ -789,6 +789,49 @@ add("roboport", "roboport", 0, 0, {logistic_cell = object_("LuaLogisticCell", {l
         with self.assertRaisesRegex(Exception, "logistic-robotics"):
             self.call("logistics", "request_items", **item)
 
+    LIFE = """
+agent_module = require("lib.agent")
+state.spawned, room, game.tick = true, true, 100
+defines.inventory.character_corpse = 1
+player_force.get_spawn_position = function() return {x = 1, y = 1} end
+surface.find_non_colliding_position = function(_, p) return room and p or nil end
+surface.create_entity = function(p) return add(p.name, p.name, p.position.x, p.position.y, {
+  health = 250, get_main_inventory = function() return object_("LuaInventory", {get_contents = function() return {} end}) end}) end
+function die() local e = state.agent
+  agent_module.died(state, {entity = e, cause = {valid = true, name = "locomotive"}})
+  add("character-corpse", "character-corpse", e.position.x, e.position.y, {get_inventory = function()
+    return object_("LuaInventory", {get_contents = function() return {{name = "coal", count = 7}} end}) end}) e.valid = false end
+function run(ticks) for _ = 1, ticks do game.tick = game.tick + 1 agent_module.tick(state) end end"""
+
+    def test_a_dead_character_returns_and_knows_where_its_body_is(self):
+        self.lua.execute(self.LIFE)
+        self.lua.execute("state.agent.position = {x = 30, y = 40} old = state.agent.unit_number")
+        self.lua.execute("die() run(60)")
+        with self.assertRaisesRegex(Exception, r"died at 30.0, 40.0 on nauvis \(locomotive\)"):
+            self.call("agent", "agent_status")
+        # Reports look at the character's surface, but must work without a character.
+        self.assertEqual(self.lua.eval("require('lib.world').surface(state, {}).name"), "nauvis")
+        self.lua.execute("room = false run(600)")
+        self.assertIsNone(self.lua.eval("state.agent"))
+        self.lua.execute("room = true run(600)")
+        r = self.call("agent", "agent_status")
+        self.assertNotEqual(r["unit_number"], self.lua.eval("old"))
+        self.assertEqual(r["inventory"], {})
+        self.assertEqual(r["last_death"]["cause"], "locomotive")
+        self.assertEqual(r["last_death"]["body"]["position"], {"x": 30, "y": 40})
+        self.assertEqual(r["last_death"]["items_in_body"][0]["count"], 7)
+
+    def test_only_the_ai_character_counts_and_a_traveller_gets_time(self):
+        self.lua.execute(self.LIFE)
+        self.lua.execute(
+            "local other = add('character', 'character', 5, 5) agent_module.died(state, {entity = other}) run(5)"
+        )
+        self.assertIsNone(self.lua.eval("state.last_death"))
+        self.lua.execute("state.trip = {to = 'x', tick = 1} state.agent.valid = false run(5000)")
+        self.assertIsNone(self.lua.eval("state.last_death"))
+        self.lua.execute("state.trip = nil run(700)")
+        self.assertTrue(self.lua.eval("state.agent.valid"))
+
     BELT_LINES = """
 prototypes.recipe = {smelt = object_("LuaRecipePrototype", {categories = {"smelting"},
   ingredients = {{type = "item", name = "iron-ore"}}, products = {{type = "item", name = "iron-plate"}}})}

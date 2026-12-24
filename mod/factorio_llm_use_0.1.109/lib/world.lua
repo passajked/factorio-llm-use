@@ -69,6 +69,20 @@ function M.entity(e, detailed, s)
   return data
 end
 
+-- The living AI character, or an error that says what happened to it.
+function M.character(s)
+  local a = s.agent
+  if a and a.valid and (a.health or 0) > 0 then return a end
+  local death = s.last_death
+  if s.respawn_tick and death then
+    error(string.format("AI character died%s%s. It returns in %d seconds near spawn, with an empty inventory",
+      death.position and string.format(" at %.1f, %.1f on %s", death.position.x, death.position.y, death.surface) or "",
+      death.cause and " (" .. death.cause .. ")" or "",
+      math.max(1, math.ceil((s.respawn_tick - game.tick) / 60))), 0)
+  end
+  error("AI character is absent or dead", 0)
+end
+
 function M.surface(s, p)
   local surface = game.surfaces[p.surface or (s.agent and s.agent.surface.name) or "nauvis"]
   return assert(surface, "Unknown surface")

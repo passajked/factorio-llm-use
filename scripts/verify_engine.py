@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.108"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.109"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -498,6 +498,50 @@ name='logistic-robot',count=10}} rcon.print('{{}}')""")
             lua("game.speed=1 rcon.print('{}')")
             put(home["surface"], home["x"], home["y"])
 
+    def respawn():
+        """Kill the character: it must return by itself and get its things back from the body."""
+        before = lua("""local a=remote.call('factorio_llm_use','get_agent')
+a.get_main_inventory().clear() a.insert{name='iron-gear-wheel',count=70} a.insert{name='pipe',count=9}
+local out={unit=a.unit_number,x=a.position.x,y=a.position.y}
+a.die() rcon.print(helpers.table_to_json(out))""")
+        try:
+            mcp.tool("get_agent_status")
+            raise AssertionError("a dead character answered")
+        except RuntimeError as exc:
+            print("INFO death:", str(exc)[-160:], flush=True)
+            assert "It returns in" in str(exc), exc
+        assert "machines" in json.dumps(mcp.tool("area_summary")), "no report without a character"
+        check("a death is explained, and reports still work without a character")
+        deadline = time.monotonic() + 25
+        status = None
+        while status is None and time.monotonic() < deadline:
+            time.sleep(1)
+            try:
+                status = mcp.tool("get_agent_status")
+            except RuntimeError:
+                pass
+        assert status and status["unit_number"] != before["unit"], status
+        print("INFO respawn:", json.dumps(status), flush=True)
+        death = status["last_death"]
+        assert not status["inventory"] and death["body"], status
+        assert abs(death["position"]["x"] - before["x"]) < 0.1, (death, before)
+        check("the character returns by itself, with an empty inventory")
+        body = death["body"]
+        spot = {"x": body["position"]["x"], "y": body["position"]["y"]}
+        assert len(death["items_in_body"]) == 2, death
+        # The test character lives on a surface of its own; the new one starts on Nauvis.
+        lua(f"""local a=remote.call('factorio_llm_use','get_agent')
+assert(a.teleport({{{spot["x"] + 8},{spot["y"]}}},game.surfaces['{death["surface"]}']))
+rcon.print('{{}}')""")
+        mcp.tool("move_to", **spot, within=2, wait_seconds=30)
+        got = mcp.tool("mine_entity", name=body["name"], position=spot, wait_seconds=20)
+        status = mcp.tool("get_agent_status")
+        print("INFO body:", json.dumps([got, status]), flush=True)
+        held = {i["name"]: i["count"] for i in status["inventory"]}
+        assert held == {"iron-gear-wheel": 70, "pipe": 9}, held
+        assert "body" not in status["last_death"], status
+        check("it gets everything back from its body")
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -695,6 +739,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         mines,
         belts,
         deliveries,
+        respawn,
         patches,
         real_base,
     )
@@ -717,7 +762,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.108", root / "mods/factorio_llm_use_0.1.108"
+        PROJECT / "mod/factorio_llm_use_0.1.109", root / "mods/factorio_llm_use_0.1.109"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
