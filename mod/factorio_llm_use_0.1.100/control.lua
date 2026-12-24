@@ -1,6 +1,7 @@
 local agent = require("lib.agent")
 local world = require("lib.world")
 local blueprints = require("lib.blueprints")
+local robots = require("lib.robots")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -8,12 +9,12 @@ local function state()
 end
 
 local operations = {}
-for _, group in ipairs({agent.operations, world.operations, blueprints.operations}) do
+for _, group in ipairs({agent.operations, world.operations, blueprints.operations, robots.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.1", factorio_version = script.active_mods.base,
+  return {version = "0.1.100", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()

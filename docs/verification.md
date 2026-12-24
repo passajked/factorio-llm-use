@@ -64,6 +64,12 @@ rejection, malformed packets, response/request matching, retry identity after a 
 response, actionable game errors and MCP schema/transport contracts. They are not a
 substitute for the engine suite.
 
+Version 0.1.100 adds engine checks for remote settings, robot removal and upgrades,
+`clear_nature`, missing-piece reports and `wait_for`. **They were written without access to
+the game and have not been run yet.** `tests/test_mod_lua.py` runs the mod's Lua against a
+stand-in that rejects names missing from the runtime API; it needs `lupa` and is skipped
+without it.
+
 ## Reproduce
 
 ```powershell

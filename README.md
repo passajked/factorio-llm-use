@@ -1,6 +1,6 @@
 # Factorio LLM Use
 
-<img src="mod/factorio_llm_use_0.1.1/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
+<img src="mod/factorio_llm_use_0.1.100/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
 
 A general Factorio 2.1 toolset for an LLM assistant, using MCP, local RCON and a
 persistent game mod. It operates without desktop input and creates its own AI
@@ -102,7 +102,13 @@ factory, stations and rail segments as one construction plan.
 creates real native ghosts: supplied construction robots can build them immediately.
 Actual construction uses the normal factory's materials. The assistant should choose
 the action that matches the human's assignment, without silently forcing demolition
-or creating free construction items.
+or creating free construction items. `clear_nature=true` marks trees and rocks in the way
+for robots; buildings are never removed by a plan.
+
+`configure_entity` changes recipes, chest slot limits, inserter filters and splitter
+settings anywhere on the charted map. `robot_deconstruct` and `robot_upgrade` give orders
+to construction robots. `wait_for` waits inside one call for a character action, robot
+construction in an area, or an item count; `construction_status` explains a holdup.
 
 ## Development and verification
 

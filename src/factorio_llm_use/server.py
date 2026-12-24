@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 import threading
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -14,9 +16,65 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from .bridge import Bridge, BridgeError
 
+MAX_WAIT_SECONDS = 600
+
+
+async def poll(
+    read: Callable[[], Awaitable[dict[str, Any]]],
+    finished: Callable[[dict[str, Any]], bool],
+    progress: Callable[[dict[str, Any]], Any],
+    timeout: float,
+    stall: float | None,
+    interval: float,
+) -> tuple[str, dict[str, Any], float]:
+    """Read until finished. Returns (done|stalled|timeout, last value, seconds waited)."""
+    start = time.monotonic()
+    timeout = min(max(timeout, 0), MAX_WAIT_SECONDS)
+    last_change, previous = start, None
+    while True:
+        value = await read()
+        now = time.monotonic()
+        if finished(value):
+            return "done", value, now - start
+        current = progress(value)
+        if current != previous:
+            previous, last_change = current, now
+        if stall is not None and now - last_change >= stall:
+            return "stalled", value, now - start
+        remaining = timeout - (now - start)
+        if remaining <= 0:
+            return "timeout", value, now - start
+        await asyncio.sleep(min(interval, remaining))
+
 
 def create_server(bridge: Bridge) -> MCPServer:
     server = MCPServer("Factorio LLM Use")
+
+    async def read(operation: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            response = await asyncio.to_thread(bridge.call, operation, params)
+        except (BridgeError, OSError) as exc:
+            raise ToolError(str(exc)) from exc
+        return response["result"]
+
+    async def wait_action(action_id: str | None, timeout: float) -> dict[str, Any]:
+        reason, value, waited = await poll(
+            lambda: read("action_status", {"action_id": action_id}),
+            lambda v: v.get("status") != "running",
+            lambda v: v.get("status"),
+            timeout,
+            None,
+            0.5,
+        )
+        return {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+
+    async def act(operation: str, params: dict[str, Any], wait_seconds: float) -> str:
+        """Start a character action and optionally stay with it until it ends."""
+        if wait_seconds <= 0:
+            return await invoke(operation, params)
+        started = await read(operation, params)
+        waited = await wait_action(started["action_id"], wait_seconds)
+        return json.dumps({"ok": True, "result": {**started, **waited}}, ensure_ascii=False)
 
     async def invoke(operation: str, params: dict[str, Any] | None = None) -> str:
         try:
@@ -71,10 +129,19 @@ def create_server(bridge: Bridge) -> MCPServer:
 
     @server.tool()
     async def move_to(
-        x: float, y: float, surface: str | None = None, within: float = 0.5, timeout: float = 120
+        x: float,
+        y: float,
+        surface: str | None = None,
+        within: float = 0.5,
+        timeout: float = 120,
+        wait_seconds: float = 0,
     ) -> str:
-        """Walk with the engine pathfinder. Returns an action ID; never teleports."""
-        return await invoke("move_to", locals_to_params(locals()))
+        """Walk with the engine pathfinder. Returns an action ID; never teleports.
+
+        Set wait_seconds to get the outcome in this same call instead of polling.
+        """
+        params = locals_to_params(locals())
+        return await act("move_to", params, params.pop("wait_seconds"))
 
     @server.tool()
     async def mine_entity(
@@ -84,14 +151,26 @@ def create_server(bridge: Bridge) -> MCPServer:
         surface: str | None = None,
         count: int = 1,
         timeout: float = 120,
+        wait_seconds: float = 0,
     ) -> str:
-        """Mine resources or recover structures using real mining time and interaction reach."""
-        return await invoke("mine_entity", locals_to_params(locals()))
+        """Mine resources or recover structures using real mining time and interaction reach.
+
+        This is the character working by hand. Prefer robot_deconstruct inside robot range.
+        Set wait_seconds to get the outcome in this same call instead of polling.
+        """
+        params = locals_to_params(locals())
+        return await act("mine_entity", params, params.pop("wait_seconds"))
 
     @server.tool()
-    async def craft(recipe: str, count: int = 1, quality: str | None = None) -> str:
-        """Queue hand crafting using real ingredients and game time. Returns an action ID."""
-        return await invoke("craft", locals_to_params(locals()))
+    async def craft(
+        recipe: str, count: int = 1, quality: str | None = None, wait_seconds: float = 0
+    ) -> str:
+        """Queue hand crafting using real ingredients and game time. Returns an action ID.
+
+        Set wait_seconds to get the outcome in this same call instead of polling.
+        """
+        params = locals_to_params(locals())
+        return await act("craft", params, params.pop("wait_seconds"))
 
     @server.tool()
     async def get_action_status(action_id: str | None = None) -> str:
@@ -148,8 +227,23 @@ def create_server(bridge: Bridge) -> MCPServer:
         direction: int | None = None,
         station_name: str | None = None,
         control_parameters: dict[str, Any] | None = None,
+        quality: str | None = None,
+        slot_limit: int | None = None,
+        filters: list[str | dict[str, Any]] | None = None,
+        filter_mode: Literal["whitelist", "blacklist"] | None = None,
+        splitter_filter: str | None = None,
+        splitter_input_priority: Literal["left", "right", "none"] | None = None,
+        splitter_output_priority: Literal["left", "right", "none"] | None = None,
     ) -> str:
-        """Configure a nearby machine, station or control behavior using native entity methods."""
+        """Change settings of any own entity on the charted map. No walking or reach needed.
+
+        slot_limit: chest slots that inserters may fill; 0 = none, -1 = no limit.
+        filters: item names, or {name,quality,comparator}, for an inserter, loader or storage
+        chest. The list replaces all filters; [] clears them and turns inserter filtering off.
+        splitter_filter: an item name, or "" to clear. Returns the settings read back.
+        Items pushed out by a recipe change return to the character if it is in reach, or drop
+        beside the machine, marked for robots to collect.
+        """
         return await invoke("configure_entity", locals_to_params(locals()))
 
     @server.tool()
@@ -255,6 +349,8 @@ def create_server(bridge: Bridge) -> MCPServer:
         """Freeze an ordered plan of native blueprints without building anything.
 
         Each component is {ref,position:{x,y},direction:0|4|8|12,label?}.
+        position is where the centre of the blueprint goes. Returned bounds show the real footprint
+        (within one tile when a side has an odd length, or for grid-aligned blueprints).
         Include factory blocks, stations, signals and rail book segments in one plan.
         """
         return await invoke("plan_create", locals_to_params(locals()))
@@ -270,13 +366,126 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("plan_preview", locals_to_params(locals()))
 
     @server.tool()
-    async def apply_plan(plan_id: str, mode: Literal["ghosts"]) -> str:
+    async def apply_plan(plan_id: str, mode: Literal["ghosts"], clear_nature: bool = False) -> str:
         """Place a plan as native ghosts. Supplied construction robots can build them immediately.
 
-        Use only when the assigned task authorizes placing ghosts. Normal placement does not
-        force deconstruction. Real construction uses the existing factory's normal materials.
+        Use only when the assigned task authorizes placing ghosts. Real construction uses the
+        existing factory's normal materials.
+        clear_nature=false: a component with any blocked piece is not placed.
+        clear_nature=true: trees and rocks in the way are marked for robots to remove, and
+        everything that can be placed is placed. Buildings are never removed. Always read
+        not_placed_count and not_placed: they list pieces that got no ghost, and why.
         """
         return await invoke("plan_apply", locals_to_params(locals()))
+
+    @server.tool()
+    async def robot_deconstruct(
+        area: dict[str, Any] | None = None,
+        names: list[str] | None = None,
+        types: list[str] | None = None,
+        nature: bool = False,
+        unit_numbers: list[int] | None = None,
+        positions: list[dict[str, float]] | None = None,
+        surface: str | None = None,
+        cancel: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Mark entities for construction robots to remove. No walking needed.
+
+        Pick targets by unit_numbers, by positions (optionally limited to names), or by an area
+        with names, types or nature=true (trees and rocks). Robots carry everything, including
+        chest contents, to storage. Use dry_run first for an area: it only counts.
+        cancel=true removes the marks. outside_robot_range counts targets no robot can reach.
+        """
+        return await invoke("robot_deconstruct", locals_to_params(locals()))
+
+    @server.tool()
+    async def robot_upgrade(
+        upgrade_to: str | None = None,
+        area: dict[str, Any] | None = None,
+        names: list[str] | None = None,
+        unit_numbers: list[int] | None = None,
+        surface: str | None = None,
+        cancel: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Mark entities for robots to swap in place, such as stone-furnace to steel-furnace.
+
+        Pick targets by unit_numbers, or by an area with names. Direction, recipe and contents
+        are kept by the game. Compare item_in_network with marked before waiting.
+        """
+        return await invoke("robot_upgrade", locals_to_params(locals()))
+
+    @server.tool()
+    async def construction_status(
+        area: dict[str, Any] | None = None, surface: str | None = None
+    ) -> str:
+        """Count unfinished robot work and explain what holds it up.
+
+        Lists ghosts, removals and upgrades left, missing items per robot network, robot counts,
+        and targets outside robot range. Without an area it covers the whole surface.
+        """
+        return await invoke("construction_status", locals_to_params(locals()))
+
+    @server.tool()
+    async def wait_for(
+        condition: Literal["action", "construction", "items"],
+        timeout_seconds: float = 120,
+        stall_seconds: float = 60,
+        action_id: str | None = None,
+        area: dict[str, Any] | None = None,
+        surface: str | None = None,
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        item: str | None = None,
+        count: int = 1,
+    ) -> str:
+        """Wait inside this one call instead of polling. Game time keeps running.
+
+        action: the character's current walk, craft or mining job (or action_id) has ended.
+        construction: robots finished all ghosts, removals and upgrades in area. Give an area.
+        items: an entity holds at least count of item. Pick it by unit_number or position.
+        Returns reason: done, stalled (no progress for stall_seconds) or timeout, with the last
+        status. Construction that did not finish also returns why. timeout_seconds is at most 600.
+        """
+        if condition == "action":
+            result = await wait_action(action_id, timeout_seconds)
+        elif condition == "construction":
+            if not area:
+                raise ToolError("Give the area to wait for")
+            where = {"area": area, "surface": surface}
+            reason, value, waited = await poll(
+                lambda: read("construction_status", {**where, "brief": True}),
+                lambda v: v["remaining"] == 0,
+                lambda v: v["remaining"],
+                timeout_seconds,
+                stall_seconds,
+                2,
+            )
+            if reason != "done":
+                value = await read("construction_status", where)
+            result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+        else:
+            if not item:
+                raise ToolError("Give the item to wait for")
+            target = {
+                "unit_number": unit_number,
+                "name": name,
+                "position": position,
+                "surface": surface,
+                "item": item,
+            }
+            reason, value, waited = await poll(
+                lambda: read("item_count", target),
+                lambda v: v["count"] >= count,
+                lambda v: v["count"],
+                timeout_seconds,
+                stall_seconds,
+                2,
+            )
+            result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+        return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
 
     @server.tool()
     async def shoot_at(position: dict[str, float], seconds: float = 2) -> str:
@@ -300,7 +509,8 @@ def create_server(bridge: Bridge) -> MCPServer:
 
 
 def locals_to_params(values: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in values.items() if name not in {"invoke", "server"}}
+    # locals() also holds the enclosing helpers a tool uses, such as invoke or act.
+    return {name: value for name, value in values.items() if not callable(value)}
 
 
 def main() -> None:

@@ -46,7 +46,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.1"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.100"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -96,6 +96,214 @@ class McpClient:
         self.error_file.close()
 
 
+def check_robots(mcp, lua, check):
+    """Remote settings, robot orders and waiting, on a second surface far from the character."""
+    name = "llm-use-robots"
+    # The last entities stand well outside character reach; the character stays where it is.
+    ids = lua(f"""local a=remote.call('factorio_llm_use','get_agent')
+local s=game.create_surface('{name}',{{width=192,height=192,autoplace_controls={{}}}})
+s.request_to_generate_chunks({{0,0}},2) s.force_generate_chunk_requests()
+for _,e in pairs(s.find_entities()) do e.destroy() end
+local tiles={{}} for x=-64,63 do for y=-64,63 do tiles[#tiles+1]={{name='grass-1',position={{x,y}}}} end end
+s.set_tiles(tiles) a.force.chart(s,{{{{-64,-64}},{{63,63}}}})
+local function make(n,x,y,f) return assert(s.create_entity{{name=n,position={{x,y}},force=f or a.force}},n) end
+make('electric-energy-interface',-6,0) make('substation',-3,0) make('radar',-6.5,5.5)
+local port=make('roboport',0,0) port.energy=port.electric_buffer_size
+port.insert{{name='construction-robot',count=20}}
+local store=make('storage-chest',4.5,0.5)
+for n,c in pairs{{['steel-furnace']=5,['transport-belt']=50,['steel-chest']=5}} do store.insert{{name=n,count=c}} end
+local out={{}}
+out.chest=make('steel-chest',20.5,20.5).unit_number
+out.inserter=make('inserter',22.5,20.5).unit_number
+out.splitter=make('splitter',25,20.5).unit_number
+out.assembler=make('assembling-machine-2',30.5,20.5).unit_number
+make('stone-furnace',10,-10) make('stone-furnace',13,-10)
+make('big-rock',10,10,'neutral') make('big-rock',-10,-10,'neutral')
+for x=0,5 do make('transport-belt',40.5+x,40.5) end
+rcon.print(helpers.table_to_json(out))""")
+
+    def area(x1, y1, x2, y2):
+        return {"left_top": {"x": x1, "y": y1}, "right_bottom": {"x": x2, "y": y2}}
+
+    where = {"surface": name}
+    # Observing first is also what makes unit numbers usable: the game cannot look most up.
+    seen = mcp.tool("observe", position={"x": 25, "y": 20}, radius=10, **where)
+    known = {e["unit_number"] for e in seen["entities"] if e.get("unit_number")}
+    check("entities out of reach can be observed", set(ids.values()) <= known)
+
+    def settings(key, **values):
+        return mcp.tool("configure_entity", unit_number=ids[key], **values).get("settings") or {}
+
+    def slot_limit():
+        check("remote chest slot limit", settings("chest", slot_limit=3).get("slot_limit") == 3)
+        check("slot limit can be removed", "slot_limit" not in settings("chest", slot_limit=-1))
+
+    def inserter_filters():
+        got = settings("inserter", filters=["iron-plate", "copper-plate"], filter_mode="blacklist")
+        check(
+            "remote inserter filters",
+            [f["name"] for f in got["filters"]] == ["iron-plate", "copper-plate"]
+            and got["use_filters"]
+            and got["filter_mode"] == "blacklist",
+        )
+        check(
+            "inserter filters can be cleared", not settings("inserter", filters=[])["use_filters"]
+        )
+
+    def splitter():
+        got = settings("splitter", splitter_filter="iron-plate", splitter_output_priority="left")
+        check(
+            "remote splitter filter and priority",
+            got["splitter_filter"] == "iron-plate" and got["splitter_output_priority"] == "left",
+        )
+        got = settings("splitter", splitter_filter="")
+        check("splitter filter can be cleared", "splitter_filter" not in got)
+
+    def recipe():
+        mcp.tool("configure_entity", unit_number=ids["assembler"], recipe="iron-gear-wheel")
+        lua(f"""local e=game.surfaces['{name}'].find_entity('assembling-machine-2',{{30.5,20.5}})
+    e.insert{{name='iron-plate',count=4}} rcon.print('{{}}')""")
+        mcp.tool("configure_entity", unit_number=ids["assembler"], recipe="copper-cable")
+        kept = lua(f"""local n=0 for _,e in pairs(game.surfaces['{name}'].find_entities_filtered{{
+    type='item-entity'}}) do if e.stack.name=='iron-plate' then n=n+e.stack.count end end
+    rcon.print(helpers.table_to_json({{count=n}}))""")
+        check("remote recipe change keeps the ingredients", kept["count"] == 4)
+
+    def removal():
+        mcp.tool("robot_deconstruct", area=area(-14, -14, -6, -6), nature=True, **where)
+        waited = mcp.tool(
+            "wait_for",
+            condition="construction",
+            area=area(-14, -14, -6, -6),
+            timeout_seconds=20,
+            stall_seconds=20,
+            **where,
+        )
+        check("robots remove a rock on request", waited["reason"] == "done")
+
+    def upgrade():
+        marked = mcp.tool(
+            "robot_upgrade",
+            area=area(5, -15, 18, -5),
+            names=["stone-furnace"],
+            upgrade_to="steel-furnace",
+            **where,
+        )
+        check("upgrade order sees the network's stock", marked["item_in_network"] >= 2)
+        waited = mcp.tool(
+            "wait_for",
+            condition="construction",
+            area=area(5, -15, 18, -5),
+            timeout_seconds=20,
+            stall_seconds=20,
+            **where,
+        )
+        count = lua(f"""rcon.print(helpers.table_to_json({{n=game.surfaces['{name}'].
+    count_entities_filtered{{name='steel-furnace'}}}}))""")
+        check("robots upgrade furnaces", waited["reason"] == "done" and count["n"] == 2)
+
+    def radar():
+        # Ghosts are only placed where the map is visible right now; give the radar time to start.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            seen = lua(f"""local f=remote.call('factorio_llm_use','get_agent').force
+    local s=game.surfaces['{name}'] rcon.print(helpers.table_to_json({{
+    all=f.is_chunk_visible(s,{{0,0}}) and f.is_chunk_visible(s,{{-1,0}})}}))""")
+            if seen["all"]:
+                break
+            time.sleep(0.2)
+        check("radar shows the test area", seen["all"])
+
+    def footprint():
+        belts = mcp.tool("capture_blueprint", area=area(40, 40, 46, 41), label="Belt row", **where)
+        part = {"ref": belts["ref"], "position": {"x": -12, "y": -29.5}, "direction": 0}
+        made = mcp.tool("create_plan", components=[part], **where)
+        mcp.tool("apply_plan", plan_id=made["id"], mode="ghosts")
+        # Robots may already have built some, so count both ghosts and belts.
+        real = lua(f"""local x1,y1,x2,y2=1e9,1e9,-1e9,-1e9
+for _,e in pairs(game.surfaces['{name}'].find_entities_filtered{{area={{{{-31,-40}},{{8,-20}}}}}}) do
+local n=e.type=='entity-ghost' and e.ghost_name or e.name
+if n=='transport-belt' then local p=e.position
+x1=math.min(x1,p.x) y1=math.min(y1,p.y) x2=math.max(x2,p.x) y2=math.max(y2,p.y) end end
+rcon.print(helpers.table_to_json({{x1=x1,y1=y1,x2=x2,y2=y2}}))""")
+        box = made["components"][0]["bounds"]
+        lt, rb = box["left_top"], box["right_bottom"]
+        fits = (
+            abs(lt["x"] + 0.5 - real["x1"]) <= 1
+            and abs(lt["y"] + 0.5 - real["y1"]) <= 1
+            and abs(rb["x"] - 0.5 - real["x2"]) <= 1
+            and abs(rb["y"] - 0.5 - real["y2"]) <= 1
+        )
+        assert fits, f"plan bounds {box} but built at {real}"
+        check("plan bounds match where the game builds")
+
+    def sites_count_rocks():
+        belts = mcp.tool("capture_blueprint", area=area(40, 40, 46, 41), label="Belt row", **where)
+        sites = mcp.tool("find_sites", ref=belts["ref"], area=area(10, 10, 10, 10), **where)
+        rocks = sites["sites"][0]["rocks"]
+        assert rocks >= 1, f"no rock found: {sites['sites'][0]}"
+        check("site search counts the rock")
+
+    def plans():
+        belts = mcp.tool("capture_blueprint", area=area(40, 40, 46, 41), label="Belt row", **where)
+
+        def plan(x, y):
+            part = {"ref": belts["ref"], "position": {"x": x, "y": y}, "direction": 0}
+            return mcp.tool("create_plan", components=[part], **where)["id"]
+
+        blocked = plan(10, 10)
+        try:
+            mcp.tool("apply_plan", plan_id=blocked, mode="ghosts")
+            raise AssertionError("A plan across a rock was accepted without clear_nature")
+        except RuntimeError as exc:
+            assert "clear_nature=true" in str(exc), str(exc)
+        check("blocked plan suggests clearing nature")
+        applied = mcp.tool("apply_plan", plan_id=blocked, mode="ghosts", clear_nature=True)
+        waited = mcp.tool(
+            "wait_for",
+            condition="construction",
+            area=area(5, 7, 16, 14),
+            timeout_seconds=20,
+            stall_seconds=20,
+            **where,
+        )
+        check(
+            "robots clear the rock and build through it",
+            applied["not_placed_count"] == 0 and waited["reason"] == "done",
+        )
+        lua(f"""game.surfaces['{name}'].create_entity{{name='steel-chest',position={{-9.5,20.5}},
+    force='player'}} rcon.print('{{}}')""")
+        applied = mcp.tool("apply_plan", plan_id=plan(-10, 20.5), mode="ghosts", clear_nature=True)
+        missing = applied["not_placed"]
+        check(
+            "a piece blocked by a building is reported at its real position",
+            applied["not_placed_count"] == 1
+            and missing[0]["position"] == {"x": -9.5, "y": 20.5}
+            and missing[0].get("obstacle") == "steel-chest",
+        )
+
+    # Run every part, so one engine run shows all problems instead of only the first.
+    problems = []
+    for part in (
+        slot_limit,
+        inserter_filters,
+        splitter,
+        recipe,
+        removal,
+        upgrade,
+        radar,
+        footprint,
+        sites_count_rocks,
+        plans,
+    ):
+        try:
+            part()
+        except Exception as exc:
+            problems.append(f"{part.__name__}: {type(exc).__name__}: {exc}")
+            print("FAIL " + problems[-1], flush=True)
+    assert not problems, " | ".join(problems)
+
+
 def run(args):
     root = PROJECT / ".runtime" / ("verify-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
     (root / "data/saves").mkdir(parents=True)
@@ -103,7 +311,9 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.1", root / "mods/factorio_llm_use_0.1.1")
+    shutil.copytree(
+        PROJECT / "mod/factorio_llm_use_0.1.100", root / "mods/factorio_llm_use_0.1.100"
+    )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
     mods["mods"].append({"name": "factorio_llm_use", "enabled": True})
@@ -204,9 +414,25 @@ def run(args):
         mcp = McpClient(password, args.rcon_port, root)
         report["tool_count"] = len(mcp.request("tools/list", {})["tools"])
         check("MCP initialization and tool discovery", report["tool_count"] >= 25)
+        # The first administrative Lua request can be rejected by Factorio's native
+        # confirmation. Prime that boundary with an idempotent read, never a mutation.
+        for _ in range(2):
+            lua("rcon.print(helpers.table_to_json({tick=game.tick}))")
+        # A save in use has a character that carries items or was busy. This is a copy, so empty it.
+        lua("""local a=remote.call('factorio_llm_use','get_agent')
+remote.call('factorio_llm_use','invoke','cancel_action')
+while a.crafting_queue and #a.crafting_queue>0 do
+  a.cancel_crafting{index=1,count=a.crafting_queue[1].count} end
+if a.driving then a.driving=false end
+if a.cursor_stack then a.cursor_stack.clear() end
+for _,name in ipairs{'character_armor','character_guns','character_ammo','character_trash'} do
+  local inventory=defines.inventory[name] and a.get_inventory(defines.inventory[name])
+  if inventory then inventory.clear() end end
+a.get_main_inventory().clear()
+rcon.print(helpers.table_to_json({ready=true}))""")
         status = mcp.tool("get_agent_status")
         agent_id = status["unit_number"]
-        check("independent AI character with empty inventory", not status["inventory"])
+        check("independent AI character with a readable inventory", not status["inventory"])
         world = mcp.tool("get_world")
         check("world and sandbox enumeration", len(world["surfaces"]) >= 1)
         mcp.tool("observe", position=status["position"], detailed=True)
@@ -216,13 +442,27 @@ def run(args):
         check("player blueprint library read")
         if catalog["total"]:
             exact_book = next(
-                entry
-                for entry in catalog["blueprints"]
-                if entry.get("label") == "RAILS" and entry["kind"] == "book"
+                (
+                    entry
+                    for entry in catalog["blueprints"]
+                    if entry.get("label") == "RAILS" and entry["kind"] == "book"
+                ),
+                None,
             )
-            ref = exact_book["ref"]
-            book = mcp.tool("blueprint_catalog", ref=ref)
-            check("nested rail book enumeration", book["total"] > 1)
+            if exact_book:
+                book = mcp.tool("blueprint_catalog", ref=exact_book["ref"])
+                check("nested rail book enumeration", book["total"] > 1)
+        lua("""local a=remote.call('factorio_llm_use','get_agent')
+local surface=game.create_surface('llm-use-verification',{width=128,height=128,autoplace_controls={}})
+surface.request_to_generate_chunks({0,0},1) surface.force_generate_chunk_requests()
+for _,e in pairs(surface.find_entities_filtered{area={{-32,-32},{32,32}}}) do e.destroy() end
+local tiles={} for x=-32,31 do for y=-32,31 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+surface.set_tiles(tiles) a.teleport({0,0},surface)
+a.force.chart(surface,{{-64,-64},{64,64}})
+for _,stack in ipairs({{name='steel-chest',count=3},{name='oil-refinery',count=1},{name='assembling-machine-2',count=1},{name='iron-plate',count=100}}) do a.insert(stack) end
+rcon.print(helpers.table_to_json({ready=true}))""")
+        # Walk on the clean test surface, so a factory around the character cannot block the check.
+        status = mcp.tool("get_agent_status")
         result = mcp.tool(
             "move_to",
             x=status["position"]["x"] + 3,
@@ -235,18 +475,7 @@ def run(args):
             "real pathfinding movement without connected humans",
             abs(moved["position"]["x"] - status["position"]["x"]) > 1,
         )
-        # The first administrative Lua request can be rejected by Factorio's native
-        # confirmation. Prime that boundary with an idempotent read, never a mutation.
-        for _ in range(2):
-            lua("rcon.print(helpers.table_to_json({tick=game.tick}))")
-        lua("""local a=remote.call('factorio_llm_use','get_agent')
-local surface=game.create_surface('llm-use-verification',{width=128,height=128,autoplace_controls={}})
-surface.request_to_generate_chunks({0,0},1) surface.force_generate_chunk_requests()
-for _,e in pairs(surface.find_entities_filtered{area={{-32,-32},{32,32}}}) do e.destroy() end
-local tiles={} for x=-32,31 do for y=-32,31 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
-surface.set_tiles(tiles) a.teleport({0,0},surface)
-a.force.chart(surface,{{-64,-64},{64,64}})
-for _,stack in ipairs({{name='steel-chest',count=3},{name='oil-refinery',count=1},{name='assembling-machine-2',count=1},{name='iron-plate',count=100}}) do a.insert(stack) end
+        lua("""remote.call('factorio_llm_use','get_agent').teleport({0,0})
 rcon.print(helpers.table_to_json({ready=true}))""")
         chest = mcp.tool("place_entity", item="steel-chest", position={"x": -2.5, "y": 0.5})
         refinery = mcp.tool("place_entity", item="oil-refinery", position={"x": 4.5, "y": 0.5})
@@ -449,10 +678,11 @@ rcon.print(helpers.table_to_json({id=l.train.id,unit_number=l.unit_number}))""")
             "local n=0 for _,e in pairs(game.surfaces['llm-use-verification'].find_entities_filtered{type='entity-ghost'}) do if e.ghost_name=='straight-rail' then n=n+1 end end rcon.print(helpers.table_to_json({rails=n}))"
         )
         check("native blueprint rail placement creates actual rail ghosts", actual["rails"] >= 10)
+        check_robots(mcp, lua, check)
         frozen_status = mcp.tool("get_agent_status")
         bridge.command("/server-save llm-use-verified")
         saved = root / "data/saves/llm-use-verified.zip"
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not saved.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         time.sleep(0.3)

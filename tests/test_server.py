@@ -16,6 +16,21 @@ class BoundaryBridge:
         return {"ok": True, "result": {"operation": operation, "params": params}}
 
 
+AREA = {"left_top": {"x": 0, "y": 0}, "right_bottom": {"x": 9, "y": 9}}
+
+
+class ScriptedBridge:
+    """Answers each operation from a list; the last answer repeats."""
+
+    def __init__(self, **answers):
+        self.answers, self.calls = answers, []
+
+    def call(self, operation, params=None):
+        self.calls.append((operation, params))
+        answers = self.answers[operation]
+        return {"ok": True, "result": answers.pop(0) if len(answers) > 1 else answers[0]}
+
+
 class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_schema_requires_explicit_ghost_mode(self):
         tools = await create_server(BoundaryBridge()).list_tools()
@@ -40,6 +55,59 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_game_error_remains_actionable_in_mcp(self):
         with self.assertRaisesRegex(ToolError, "Missing crafting ingredients"):
             await create_server(BoundaryBridge()).call_tool("craft", {"recipe": "iron-gear-wheel"})
+
+    async def call(self, bridge, tool, **arguments):
+        result = await create_server(bridge).call_tool(tool, arguments)
+        return json.loads(result.content[0].text)["result"]
+
+    async def test_move_waits_in_the_same_call_only_when_asked(self):
+        bridge = ScriptedBridge(
+            move_to=[{"action_id": "a1", "status": "running"}],
+            action_status=[{"status": "running"}, {"status": "succeeded"}],
+        )
+        result = await self.call(bridge, "move_to", x=1, y=2, wait_seconds=5)
+        self.assertEqual((result["reason"], result["status"]["status"]), ("done", "succeeded"))
+        self.assertNotIn("wait_seconds", bridge.calls[0][1])
+        self.assertNotIn("act", bridge.calls[0][1])
+        self.assertEqual(bridge.calls[1], ("action_status", {"action_id": "a1"}))
+        bridge = ScriptedBridge(move_to=[{"action_id": "a1"}])
+        await self.call(bridge, "move_to", x=1, y=2)
+        self.assertEqual(len(bridge.calls), 1)
+
+    async def test_construction_wait_finishes(self):
+        bridge = ScriptedBridge(construction_status=[{"remaining": 0}])
+        result = await self.call(bridge, "wait_for", condition="construction", area=AREA)
+        self.assertEqual(result["reason"], "done")
+        self.assertTrue(bridge.calls[0][1]["brief"])
+
+    async def test_stalled_construction_returns_early_with_the_reason(self):
+        bridge = ScriptedBridge(
+            construction_status=[{"remaining": 4}, {"remaining": 4, "missing_items": ["belt"]}]
+        )
+        result = await self.call(
+            bridge, "wait_for", condition="construction", area=AREA, stall_seconds=0
+        )
+        self.assertEqual(result["reason"], "stalled")
+        self.assertEqual(result["status"]["missing_items"], ["belt"])
+        self.assertNotIn("brief", bridge.calls[-1][1])
+
+    async def test_item_wait_times_out(self):
+        bridge = ScriptedBridge(item_count=[{"count": 3}])
+        result = await self.call(
+            bridge,
+            "wait_for",
+            condition="items",
+            item="iron-plate",
+            count=5,
+            unit_number=1,
+            timeout_seconds=0,
+        )
+        self.assertEqual((result["reason"], result["status"]["count"]), ("timeout", 3))
+
+    async def test_incomplete_waits_are_rejected(self):
+        for condition in ("construction", "items"):
+            with self.assertRaises(ToolError):
+                await self.call(ScriptedBridge(), "wait_for", condition=condition)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,18 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.1.100
+Date: 2026-12-24
+  Features:
+    - Entity settings can be changed at any distance on the charted map, as in remote view.
+    - Added chest slot limits, item filters, and splitter filters and priorities.
+    - Added orders for construction robots to remove or upgrade entities.
+    - Plans can mark trees and rocks for removal, and report pieces that got no ghost.
+    - Added construction status: remaining work, robots, missing items and robot range.
+  Bugfixes:
+    - Blueprint, site and plan bounds now match where the game builds.
+    - Site search now reports rocks.
+    - Items pushed out by a recipe change are kept instead of lost.
+---------------------------------------------------------------------------------------------------
+Version: 0.1.1
+Date: 2026-11-04
+  Graphics:
+    - Added an AI engineer thumbnail for the mod portal and in-game mod browser.

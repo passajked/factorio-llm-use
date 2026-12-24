@@ -1,4 +1,5 @@
 local world = require("lib.world")
+local robots = require("lib.robots")
 local M = {operations = {}}
 
 local function attempt(fn)
@@ -136,26 +137,33 @@ local function rotate(pos, direction)
   return {x = x, y = y}
 end
 
+-- Where a blueprint lands when built at position. The coordinates stored in a blueprint can start
+-- anywhere (a captured one keeps its map coordinates); the game centres its tile box on the
+-- position and moves it by whole tiles. A box with an odd side cannot be centred on a whole
+-- number, so there the result can be one tile off. Also returns the box centre in blueprint
+-- coordinates, after rotation.
 local function bounds(record, position, direction)
-  local box = {left_top = {x = math.huge, y = math.huge}, right_bottom = {x = -math.huge, y = -math.huge}}
-  local function include(pos, dx, dy)
+  local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+  local function include(pos, width, height)
     local p = rotate(pos, direction)
-    box.left_top.x = math.min(box.left_top.x, p.x + position.x - dx)
-    box.left_top.y = math.min(box.left_top.y, p.y + position.y - dy)
-    box.right_bottom.x = math.max(box.right_bottom.x, p.x + position.x + dx)
-    box.right_bottom.y = math.max(box.right_bottom.y, p.y + position.y + dy)
+    left, right = math.min(left, p.x - width / 2), math.max(right, p.x + width / 2)
+    top, bottom = math.min(top, p.y - height / 2), math.max(bottom, p.y + height / 2)
   end
   for _, entity in pairs(record.get_blueprint_entities() or {}) do
     local proto = prototypes.entity[entity.name]
-    local selection = proto and proto.selection_box
-    local dx = selection and math.max(math.abs(selection.left_top.x), math.abs(selection.right_bottom.x)) or 0.5
-    local dy = selection and math.max(math.abs(selection.left_top.y), math.abs(selection.right_bottom.y)) or 0.5
-    if ((entity.direction or 0) + (direction or 0)) % 8 == 4 then dx, dy = dy, dx end
-    include(entity.position, dx, dy)
+    local width, height = proto and proto.tile_width or 1, proto and proto.tile_height or 1
+    if ((entity.direction or 0) + (direction or 0)) % 8 == 4 then width, height = height, width end
+    include(entity.position, width, height)
   end
-  for _, tile in pairs(record.get_blueprint_tiles() or {}) do include(tile.position, 0.5, 0.5) end
-  assert(box.left_top.x ~= math.huge, "Blueprint is empty")
-  return box
+  for _, tile in pairs(record.get_blueprint_tiles() or {}) do
+    include({x = tile.position.x + 0.5, y = tile.position.y + 0.5}, 1, 1)
+  end
+  assert(left ~= math.huge, "Blueprint is empty")
+  local center = {x = (left + right) / 2, y = (top + bottom) / 2}
+  local dx = math.floor(position.x - center.x + 0.5)
+  local dy = math.floor(position.y - center.y + 0.5)
+  return {left_top = {x = left + dx, y = top + dy},
+          right_bottom = {x = right + dx, y = bottom + dy}}, center
 end
 
 M.operations.blueprint_inspect = function(s, p)
@@ -169,7 +177,8 @@ M.operations.blueprint_inspect = function(s, p)
     if entity.station then stations[#stations + 1] = {name = entity.station, position = entity.position, direction = entity.direction} end
   end
   result.counts, result.stations = counts, stations
-  result.bounds = bounds(record, {x = 0, y = 0}, p.direction)
+  -- An entity lands at: build position + its (rotated) position - center.
+  result.bounds, result.center = bounds(record, {x = 0, y = 0}, p.direction)
   if p.include_entities then result.entities = entities result.tiles = record.get_blueprint_tiles() end
   return result
 end
@@ -191,9 +200,15 @@ M.operations.find_sites = function(s, p)
         local water = surface.count_tiles_filtered{area = box, collision_mask = "water_tile"}
         local resources = surface.count_entities_filtered{area = box, type = "resource"}
         local cliffs = surface.count_entities_filtered{area = box, type = "cliff"}
+        local rocks = {}
+        for _, entity in pairs(surface.find_entities_filtered{area = box, type = "simple-entity"}) do
+          if robots.is_rock(entity) then rocks[#rocks + 1] = {name = entity.name, position = entity.position} end
+        end
         if occupied == 0 and water == 0 and cliffs == 0 and (p.allow_resources or resources == 0) then
           result[#result + 1] = {position = {x = x, y = y}, bounds = box,
-            trees = surface.count_entities_filtered{area = box, type = "tree"}, resources = resources}
+            trees = surface.count_entities_filtered{area = box, type = "tree"},
+            rocks = #rocks, rock_examples = #rocks > 0 and {rocks[1], rocks[2], rocks[3]} or nil,
+            resources = resources}
         end
         scanned = scanned + 1
       end
@@ -202,7 +217,8 @@ M.operations.find_sites = function(s, p)
   end
   return {sites = result, scanned = scanned, total_grid_points = index,
     next_offset = offset + scanned < index and offset + scanned or nil,
-    note = "Candidate footprints only; validate the assembled plan and rail connections before applying."}
+    note = "Candidate footprints only. Trees and rocks do not rule a site out, but they block "
+      .. "apply_plan unless clear_nature=true. Validate the assembled plan and rail connections before applying."}
 end
 
 M.operations.plan_create = function(s, p)
@@ -243,18 +259,122 @@ M.operations.plan_preview = function(s, p)
           note = "Visual overlay only. No buildings, ghosts or deconstruction orders were created."}
 end
 
+local function grown(box, by)
+  return {left_top = {x = box.left_top.x - by, y = box.left_top.y - by},
+          right_bottom = {x = box.right_bottom.x + by, y = box.right_bottom.y + by}}
+end
+
+local function nature_near(surface, box)
+  local names = {}
+  for _, entity in pairs(surface.find_entities_filtered{area = grown(box, 2), type = {"tree", "simple-entity"}}) do
+    if robots.is_nature(entity) then
+      names[#names + 1] = string.format("%s (%.1f, %.1f)", entity.name, entity.position.x, entity.position.y)
+      if #names == 5 then break end
+    end
+  end
+  return names
+end
+
+local function key(name, x, y)
+  return string.format("%s|%d|%d", name, math.floor(x * 100 + 0.5), math.floor(y * 100 + 0.5))
+end
+
+local function obstacle_at(surface, pos)
+  for _, other in pairs(surface.find_entities_filtered{position = pos, radius = 1}) do
+    if other.type ~= "resource" and other.type ~= "character" and other.type ~= "entity-ghost" then
+      return other.name
+    end
+  end
+end
+
+-- Which blueprint entities got no ghost, and why. The game centres and snaps a blueprint when it
+-- builds it, so the real offset is found by lining the ghosts up with the blueprint. Regular
+-- rows can fit at several offsets; then the one whose gaps are best explained by what stands
+-- there wins, and positions_uncertain is returned if that does not settle it.
+local function not_placed(surface, force, record, component, ghosts)
+  local placed, list = {}, {}
+  for _, ghost in pairs(ghosts) do
+    if ghost.valid and ghost.type == "entity-ghost" then
+      list[#list + 1] = {name = ghost.ghost_name, x = ghost.position.x, y = ghost.position.y}
+      placed[key(ghost.ghost_name, ghost.position.x, ghost.position.y)] = true
+    end
+  end
+  local wanted, index = {}, {}
+  for _, entity in pairs(record.get_blueprint_entities() or {}) do
+    local pos = rotate(entity.position, component.direction)
+    wanted[#wanted + 1] = {name = entity.name, x = pos.x, y = pos.y}
+    index[key(entity.name, pos.x, pos.y)] = true
+  end
+  local count = math.max(0, #wanted - #list)
+  if count == 0 or #list == 0 then return {}, count, false end
+
+  local best, dx, dy, tied = -1, nil, nil, false
+  for _, candidate in ipairs(wanted) do
+    if candidate.name == list[1].name then
+      local ox, oy, fits = list[1].x - candidate.x, list[1].y - candidate.y, true
+      for _, ghost in ipairs(list) do
+        if not index[key(ghost.name, ghost.x - ox, ghost.y - oy)] then fits = false break end
+      end
+      if fits then
+        local explained, checked = 0, 0
+        for _, entity in ipairs(wanted) do
+          local pos = {x = entity.x + ox, y = entity.y + oy}
+          if not placed[key(entity.name, pos.x, pos.y)] then
+            checked = checked + 1
+            if obstacle_at(surface, pos) then explained = explained + 1 end
+            if checked == 50 then break end
+          end
+        end
+        if explained > best then best, dx, dy, tied = explained, ox, oy, false
+        elseif explained == best then tied = true end
+      end
+    end
+  end
+  local missing = {}
+  if not dx then return missing, count, true end
+  for _, entity in ipairs(wanted) do
+    local pos = {x = entity.x + dx, y = entity.y + dy}
+    if #missing < 50 and not placed[key(entity.name, pos.x, pos.y)] then
+      local reason, obstacle = "blocked", nil
+      if surface.find_entity(entity.name, pos) then reason = "already_built"
+      elseif not force.is_chunk_visible(surface, {x = math.floor(pos.x / 32), y = math.floor(pos.y / 32)}) then
+        reason = "not_visible_on_map"
+      else obstacle = obstacle_at(surface, pos) end
+      missing[#missing + 1] = {name = entity.name, position = pos, reason = reason, obstacle = obstacle}
+    end
+  end
+  return missing, count, tied
+end
+
 M.operations.plan_apply = function(s, p)
   local plan = M.operations.plan_inspect(s, p)
   assert(p.mode == "ghosts", "Explicit mode=ghosts is required; real construction consumes normal supplies")
   if plan.status == "applied" then return {plan_id = plan.id, status = "already_applied", created_ghosts = 0} end
   local surface, created = game.surfaces[plan.surface], {}
+  local missing, missing_count, uncertain, check_error = {}, 0, false, nil
+  -- "normal" builds nothing if any piece is blocked. "forced" builds what it can and marks trees
+  -- and rocks for robots to remove; it never removes buildings.
+  local build_mode = p.clear_nature and defines.build_mode.forced or defines.build_mode.normal
   local ok, reason = pcall(function()
     for _, component in ipairs(plan.components) do
-      local ghosts = resolve(s, component.ref).build_blueprint{
+      local record = resolve(s, component.ref)
+      local ghosts = record.build_blueprint{
         surface = surface, force = plan.force, position = component.position,
-        direction = component.direction, build_mode = defines.build_mode.normal,
+        direction = component.direction, build_mode = build_mode,
         skip_fog_of_war = true, raise_built = true}
-      assert(ghosts and #ghosts > 0, "A component created no ghosts; placement may be blocked or already built")
+      if not ghosts or #ghosts == 0 then
+        local nature = p.clear_nature and {} or nature_near(surface, component.bounds)
+        error("A component created no ghosts; placement may be blocked or already built"
+          .. (#nature > 0 and ". Trees or rocks nearby: " .. table.concat(nature, ", ")
+              .. ". Try clear_nature=true" or ""), 0)
+      end
+      -- A failure in this report must not undo the ghosts, so it has its own pcall.
+      local counted, list, count, unsure = pcall(not_placed, surface, game.forces[plan.force], record, component, ghosts)
+      if counted then
+        missing_count = missing_count + count
+        uncertain = uncertain or unsure
+        for _, entry in ipairs(list) do if #missing < 50 then missing[#missing + 1] = entry end end
+      else check_error = tostring(list) end
       for _, ghost in pairs(ghosts) do if ghost.valid then created[#created + 1] = ghost end end
     end
   end)
@@ -268,6 +388,8 @@ M.operations.plan_apply = function(s, p)
   end
   plan.status, plan.applied_tick, plan.created_ghosts = "applied", game.tick, #created
   return {plan_id = plan.id, status = "applied", created_ghosts = #created,
+          not_placed_count = missing_count, not_placed = missing, positions_uncertain = uncertain or nil,
+          check_error = check_error,
           note = "Native construction robots may build these ghosts immediately if supplied."}
 end
 

@@ -28,6 +28,7 @@ function M.entity(e, detailed, s)
     data.fluids = safe(function() return e.get_fluid_contents() end)
     data.electric_network_id = safe(function() return e.electric_network_id end)
     data.energy = safe(function() return e.energy end)
+    data.settings = safe(function() return M.settings(e) end)
     data.inventories = {}
     local seen = {}
     for name, id in pairs(defines.inventory) do
@@ -71,8 +72,63 @@ function M.target(s, p)
     local entity = game.get_entity_by_unit_number(p.unit_number)
     if entity then return M.remember(s, entity) end
   end
-  assert(p.name and p.position, "unit_number or name/position is required")
+  -- The game only finds entities by number itself when their prototype allows it, which most
+  -- do not. Others are known here once observe or another tool has returned them.
+  assert(p.name and p.position, p.unit_number
+    and "Unit " .. p.unit_number .. " is gone or was not observed yet; observe it first or give name and position"
+    or "unit_number or name/position is required")
   return M.remember(s, assert(M.surface(s, p).find_entity(p.name, p.position), "Entity no longer exists"))
+end
+
+-- Find an entity by unit_number, name/position or position alone. No reach required.
+function M.locate(s, p)
+  local known = p.unit_number and s.entity_refs and s.entity_refs[p.unit_number]
+  if known and known.valid then return known end
+  if p.name or not p.position then return M.target(s, p) end
+  assert(p.position, "unit_number, name/position or position is required")
+  local fallback
+  for _, entity in pairs(M.surface(s, p).find_entities_filtered{position = p.position}) do
+    if entity.type ~= "character" then
+      if entity.type ~= "resource" then return M.remember(s, entity) end
+      fallback = fallback or entity
+    end
+  end
+  return M.remember(s, assert(fallback, "No entity at this position"))
+end
+
+-- Settings that robots and machines obey, read back from the entity itself.
+function M.settings(e)
+  local result = {}
+  result.slot_limit = safe(function()
+    local inv = e.get_inventory(defines.inventory.chest)
+    if inv and inv.supports_bar() and inv.get_bar() <= #inv then return inv.get_bar() - 1 end
+  end)
+  local slots = safe(function() return e.filter_slot_count end) or 0
+  if slots > 0 then
+    result.filters = {}
+    for i = 1, slots do
+      local filter = safe(function() return e.get_filter(i) end)
+      if filter then
+        local quality = safe(function() return filter.quality end)
+        if type(quality) == "userdata" or type(quality) == "table" then quality = quality.name end
+        local name = safe(function() return filter.name end) or filter
+        if type(name) ~= "string" then name = name.name end
+        result.filters[#result.filters + 1] = {name = name, quality = quality}
+      end
+    end
+    if e.type == "inserter" then
+      result.use_filters = safe(function() return e.use_filters end)
+      result.filter_mode = safe(function() return e.inserter_filter_mode end)
+    end
+  end
+  if e.type == "splitter" or e.type == "lane-splitter" then
+    result.splitter_input_priority = e.splitter_input_priority
+    result.splitter_output_priority = e.splitter_output_priority
+    local filter = e.splitter_filter
+    if filter then result.splitter_filter = type(filter) == "string" and filter
+      or (type(filter.name) == "string" and filter.name or filter.name.name) end
+  end
+  return next(result) and result or nil
 end
 
 M.operations.world = function()

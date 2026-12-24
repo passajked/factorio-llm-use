@@ -199,18 +199,97 @@ M.operations.transfer_items = function(s, p)
           destination_count = destination.get_item_count(stack)}
 end
 
+local PRIORITIES = {left = true, right = true, none = true}
+
+local function item_filter(value)
+  local filter = type(value) == "string" and {name = value} or value
+  assert(type(filter) == "table" and prototypes.item[filter.name or ""],
+    "Unknown filter item: " .. tostring(type(filter) == "table" and filter.name or value))
+  return filter
+end
+
+-- Items a recipe change pushes out go back to the character, or onto the ground for robots.
+local function keep(s, e, items)
+  for _, stack in pairs(items or {}) do
+    local left = stack.count
+    if s.agent and s.agent.valid and s.agent.surface == e.surface and s.agent.can_reach_entity(e) then
+      left = left - s.agent.insert(stack)
+    end
+    if left > 0 then
+      e.surface.spill_item_stack{position = e.position, force = e.force, allow_belts = false,
+        stack = {name = stack.name, quality = stack.quality, count = left}}
+    end
+  end
+end
+
+-- Works at any distance on a charted part of the map, like changing settings in remote view.
 M.operations.configure_entity = function(s, p)
-  local e, a = target(s, p)
+  local a = alive(s)
+  local e = world.locate(s, p)
   assert(e.force == a.force, "Cannot configure another force's entity")
-  if p.recipe then e.set_recipe(p.recipe, p.quality) end
+  local chunk = {x = math.floor(e.position.x / 32), y = math.floor(e.position.y / 32)}
+  assert(a.force.is_chunk_charted(e.surface, chunk), "Target is not on the map yet")
+
+  -- Validate everything first, so a bad argument changes nothing.
+  local chest, filters
+  if p.slot_limit then
+    assert(type(p.slot_limit) == "number" and p.slot_limit % 1 == 0 and p.slot_limit >= -1,
+      "slot_limit must be a whole number of slots, or -1 for no limit")
+    chest = e.get_inventory(defines.inventory.chest)
+    assert(chest and chest.supports_bar(), "This entity has no slot limit")
+  end
+  if p.filters then
+    filters = {}
+    for i, value in ipairs(p.filters) do filters[i] = item_filter(value) end
+    assert(e.filter_slot_count > 0, "This entity has no item filters")
+    assert(#filters <= e.filter_slot_count, "Only " .. e.filter_slot_count .. " filters fit")
+  end
+  if p.filter_mode then
+    assert(e.type == "inserter", "Only inserters have a filter mode")
+    assert(p.filter_mode == "whitelist" or p.filter_mode == "blacklist", "Unknown filter_mode")
+  end
+  local splitter = p.splitter_filter or p.splitter_input_priority or p.splitter_output_priority
+  if splitter then
+    assert(e.type == "splitter" or e.type == "lane-splitter", "Target is not a splitter")
+    if p.splitter_filter and p.splitter_filter ~= "" then item_filter(p.splitter_filter) end
+    assert(PRIORITIES[p.splitter_input_priority or "none"], "Unknown splitter_input_priority")
+    assert(PRIORITIES[p.splitter_output_priority or "none"], "Unknown splitter_output_priority")
+  end
+  if p.station_name then assert(e.type == "train-stop", "Target is not a station") end
+
+  if p.recipe then
+    local recipe = assert(a.force.recipes[p.recipe], "Unknown recipe")
+    assert(recipe.enabled, "Recipe is not researched yet")
+    keep(s, e, e.set_recipe(p.recipe, p.quality))
+  end
   if p.rotate then e.rotate{reverse = p.reverse or false} end
   if p.direction then e.direction = p.direction end
-  if p.station_name then assert(e.type == "train-stop", "Target is not a station") e.backer_name = p.station_name end
+  if p.station_name then e.backer_name = p.station_name end
   if p.control_parameters then
     local control = assert(e.get_or_create_control_behavior(), "Entity has no control behavior")
     control.parameters = p.control_parameters
   end
-  return {name = e.name, position = e.position, direction = e.direction}
+  if chest then
+    if p.slot_limit < 0 or p.slot_limit >= #chest then chest.set_bar()
+    else chest.set_bar(p.slot_limit + 1) end
+  end
+  if filters then
+    for i = 1, e.filter_slot_count do e.set_filter(i, filters[i]) end
+    if e.type == "inserter" then e.use_filters = #filters > 0 end
+  end
+  if p.filter_mode then e.inserter_filter_mode = p.filter_mode end
+  if p.splitter_filter then
+    if p.splitter_filter == "" then e.splitter_filter = nil
+    else e.splitter_filter = item_filter(p.splitter_filter) end
+  end
+  if p.splitter_input_priority then e.splitter_input_priority = p.splitter_input_priority end
+  if p.splitter_output_priority then e.splitter_output_priority = p.splitter_output_priority end
+
+  local result = {name = e.name, unit_number = e.unit_number, position = e.position,
+                  direction = e.direction, settings = world.settings(e)}
+  local ok, recipe = pcall(function() return e.get_recipe() end)
+  if ok and recipe then result.recipe = recipe.name end
+  return result
 end
 
 M.operations.shoot_at = function(s, p)
