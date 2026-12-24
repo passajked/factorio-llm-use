@@ -1,0 +1,83 @@
+name: Engine checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      factorio:
+        description: Factorio version, or "experimental" or "stable" for the newest
+        default: '2.1.28'
+permissions:
+  contents: read
+concurrency:
+  group: engine-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FACTORIO_VERSION: ${{ inputs.factorio || '2.1.28' }}
+  ENGINE: ${{ github.workspace }}/.engine
+jobs:
+  engine:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Factory and robots
+            args: ''
+          - name: Rockets and platforms
+            args: --only-space
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install uv
+      - run: uv sync --frozen
+      - name: Download the free headless server
+        run: |
+          mkdir -p "$ENGINE"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://factorio.com/get-download/${FACTORIO_VERSION}/headless/linux64" \
+            --output "$RUNNER_TEMP/factorio.tar.xz"
+          tar -xJf "$RUNNER_TEMP/factorio.tar.xz" -C "$ENGINE"
+          "$ENGINE/factorio/bin/x64/factorio" --version
+      - name: Prepare a map
+        # A starter save in which a player has joined unlocks the checks that need a revealed map.
+        run: |
+          mkdir -p "$ENGINE/mods"
+          cat > "$ENGINE/mods/mod-list.json" <<'JSON'
+          {"mods": [
+            {"name": "base", "enabled": true},
+            {"name": "elevated-rails", "enabled": true},
+            {"name": "quality", "enabled": true},
+            {"name": "space-age", "enabled": true}
+          ]}
+          JSON
+          if [ -f tests/fixtures/ci-map.zip ]; then
+            cp tests/fixtures/ci-map.zip "$ENGINE/map.zip"
+          else
+            "$ENGINE/factorio/bin/x64/factorio" --create "$ENGINE/map.zip" \
+              --mod-directory "$ENGINE/mods" --map-gen-seed 20261224
+          fi
+      - name: Run the checks
+        env:
+          CHECK_ARGS: ${{ matrix.args }}
+        run: |
+          uv run python scripts/verify_engine.py $CHECK_ARGS \
+            --factorio "$ENGINE/factorio/bin/x64/factorio" \
+            --save "$ENGINE/map.zip" --mods "$ENGINE/mods"
+      - name: Show the server log
+        if: failure()
+        run: tail -n 60 .runtime/verify-*/server.log .runtime/verify-*/mcp.log
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-${{ strategy.job-index }}
+          path: |
+            .runtime/verify-*/*.log
+            .runtime/verify-*/report.json
+          include-hidden-files: true
+          if-no-files-found: ignore

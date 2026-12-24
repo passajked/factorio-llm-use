@@ -79,6 +79,15 @@ platform power figures.
 stand-in that rejects names missing from the runtime API; it needs `lupa` and is skipped
 without it.
 
+## On GitHub
+
+`.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.
+`.github/workflows/engine.yml` downloads the free headless Factorio server, creates a new
+Space Age map, and runs the engine and space checks on it. The engine never reveals the map
+until a player has joined, so on a new map it skips remote settings, plans and sites. Adding
+an empty starter save as `tests/fixtures/ci-map.zip` runs those too. It never sees a real save, so run
+the checks on a copy of your own save too before installing a new version.
+
 ## Reproduce
 
 ```powershell

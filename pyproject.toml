@@ -16,7 +16,7 @@ build-backend = "hatchling.build"
 packages = ["src/factorio_llm_use"]
 
 [dependency-groups]
-dev = ["ruff>=0.17,<0.18"]
+dev = ["lupa>=2.4,<3", "ruff>=0.17,<0.18"]
 
 [tool.ruff]
 line-length = 100

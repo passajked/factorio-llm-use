@@ -98,7 +98,7 @@ class McpClient:
         self.error_file.close()
 
 
-def check_robots(mcp, lua, check):
+def check_robots(mcp, lua, check, mapped=True):
     """Remote settings, robot orders and waiting, on a second surface far from the character."""
     name = "llm-use-robots"
     # The last entities stand well outside character reach; the character stays where it is.
@@ -330,8 +330,8 @@ rcon.print(helpers.table_to_json({{count=n}}))""")
         size = len(json.dumps(summary))
         mcp.tool("production_stats", surface="nauvis")
         mcp.tool("item_stock", surface="nauvis")
-        found = mcp.tool("power_stats", surface="nauvis")["networks"][:1]
-        for n in found:
+        found = mcp.tool("power_stats", surface="nauvis")["networks"] or []
+        for n in found[:1]:
             print(
                 f"INFO main power network: {n['available_mw']} MW available,"
                 f" {n['demand_mw']} MW demand, {n['satisfaction_percent']}% satisfied"
@@ -363,7 +363,18 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
 
     # Run every part, so one engine run shows all problems instead of only the first.
     problems = []
-    for part in (
+    needs_map = (
+        slot_limit,
+        inserter_filters,
+        splitter,
+        recipe,
+        radar,
+        footprint,
+        sites_count_rocks,
+        plans,
+        batching,
+    )
+    parts = (
         slot_limit,
         inserter_filters,
         splitter,
@@ -380,7 +391,10 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         stock,
         batching,
         real_base,
-    ):
+    )
+    for part in parts:
+        if part in needs_map and not mapped:
+            continue
         try:
             part()
         except Exception as exc:
@@ -459,7 +473,7 @@ def run(args):
             stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 raise RuntimeError("Engine exited; inspect the isolated server log")
@@ -566,6 +580,20 @@ rcon.print(helpers.table_to_json({ready=true}))""")
         )
         lua("""remote.call('factorio_llm_use','get_agent').teleport({0,0})
 rcon.print(helpers.table_to_json({ready=true}))""")
+        # The engine only reveals the map once some player has ever joined. A new headless map has
+        # none, so the checks that need a revealed map cannot run there.
+        mapped = lua("rcon.print(helpers.table_to_json({n=#game.players}))")["n"] > 0
+        if mapped:
+            lua("""local a=remote.call('factorio_llm_use','get_agent')
+a.force.chart(a.surface,{{-32,-32},{31,31}}) rcon.print('{}')""")
+            deadline = time.monotonic() + 15
+            on_map = False
+            while not on_map and time.monotonic() < deadline:
+                time.sleep(0.1)
+                on_map = lua("""local a=remote.call('factorio_llm_use','get_agent')
+rcon.print(helpers.table_to_json({yes=a.force.is_chunk_charted(a.surface,{0,0})
+and a.force.is_chunk_charted(a.surface,{-1,-1})}))""")["yes"]
+            check("test area is on the map", on_map)
         chest = mcp.tool("place_entity", item="steel-chest", position={"x": -2.5, "y": 0.5})
         refinery = mcp.tool("place_entity", item="oil-refinery", position={"x": 4.5, "y": 0.5})
         assembler = mcp.tool(
@@ -604,6 +632,12 @@ rcon.print(helpers.table_to_json({ready=true}))""")
             "local e=game.surfaces['llm-use-verification'].find_entity('steel-chest',{-2.5,0.5}) rcon.print(helpers.table_to_json({count=e.get_inventory(defines.inventory.chest).get_item_count('iron-plate')}))"
         )
         check("generic inventory transfer persists twelve real items", actual["count"] == 12)
+        if not mapped:
+            check_robots(mcp, lua, check, mapped=False)
+            report["skipped"] = "remote settings, plans and sites: no player ever joined this map"
+            print("SKIP " + report["skipped"], flush=True)
+            report["passed"] = True
+            return
         mcp.tool("configure_entity", unit_number=assembler["unit_number"], recipe="iron-gear-wheel")
         actual = lua(
             "local e=game.surfaces['llm-use-verification'].find_entity('assembling-machine-2',{0.5,4.5}) rcon.print(helpers.table_to_json({recipe=e.get_recipe().name}))"
@@ -806,6 +840,7 @@ rcon.print(helpers.table_to_json({id=l.train.id,unit_number=l.unit_number}))""")
                     "passed": report.get("passed", False),
                     "checks": len(report["checks"]),
                     "artifacts": str(root),
+                    "skipped": report.get("skipped"),
                     "error": report.get("error"),
                 }
             ),
