@@ -106,6 +106,9 @@ unconnected, which reproduces the fault. They were connected afterwards, wires g
 there once robots had built them, and a power switch was not bridged. Wiring inside apply_plan needs
 a map that a player has seen, so the engine check for it runs only with a real save.
 
+The research queue (0.1.111) was changed in the headless engine: a technology was put first while the
+one before it kept its progress, one was taken out, and refusals named the real reason.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

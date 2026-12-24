@@ -469,8 +469,23 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("recipes", locals_to_params(locals()))
 
     @server.tool()
-    async def research(start: str | None = None, force: str = "player") -> str:
-        """Read research and available technologies; optionally queue a technology normally."""
+    async def research(
+        start: str | None = None,
+        first: bool = False,
+        remove: str | None = None,
+        technology: str | None = None,
+        force: str = "player",
+    ) -> str:
+        """Read and change the research queue, which holds at most 7 technologies.
+
+        Without arguments: the queue in order, with packs, units left and progress, and all
+        technologies that can be queued now, grouped by the packs they need, with their cost in
+        units. packs_not_in_labs names packs that no lab holds: such research would stand still.
+        unlocked_by_doing lists technologies that need an action in the game instead of labs.
+        start queues one at the end, or in front with first=true; that also moves one that is
+        already queued. The research it pushes back keeps its progress. remove takes one out,
+        with everything queued that depends on it. technology shows one in detail.
+        """
         return await invoke("research", locals_to_params(locals()))
 
     @server.tool()

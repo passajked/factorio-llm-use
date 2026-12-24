@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.111
+Date: 2026-12-24
+  Features:
+    - The research tool shows the whole queue with packs, cost and progress.
+    - Technologies can be put first in the queue or taken out of it.
+    - A refused technology comes with the reason.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.110
 Date: 2026-12-24
   Features:

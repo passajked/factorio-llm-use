@@ -180,6 +180,7 @@ class ModLuaTests(unittest.TestCase):
             "belts",
             "logistics",
             "wires",
+            "research",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -878,6 +879,67 @@ end"""
         self.lua.execute("pole(0, 1) pole(6, 2) switch(3, 1, 2) pole(3)")
         r = self.call("wires", "wire_poles", area=self.AREA)
         self.assertEqual((r["wires_added"], r["networks"]), (1, 2))
+
+    RESEARCH = """
+defines.inventory.lab_input = 1 helpers = {table_to_json = function() return "do it" end}
+local techs, queue = {}, {}
+function tech(name, packs, needs, extra)
+  local f = {name = name, enabled = true, researched = false, prerequisites = {}, saved_progress = 0,
+    research_unit_count = 100, research_unit_energy = 1800, research_unit_ingredients = {},
+    prototype = object_("LuaTechnologyPrototype", {research_trigger = extra})}
+  for _, pack in ipairs(packs) do table.insert(f.research_unit_ingredients, {name = pack, amount = 1}) end
+  for _, other in ipairs(needs or {}) do f.prerequisites[other] = techs[other] end
+  techs[name] = object_("LuaTechnology", f)
+end
+player_force.technologies = techs player_force.research_progress = 0
+-- As in the game: what is not allowed is dropped without a word.
+player_force.add_research = function(name) queue[#queue + 1] = techs[name] return true end
+local meta = getmetatable(player_force) local get, set = meta.__index, meta.__newindex
+meta.__index = function(t, k) if k == "research_queue" then return queue end
+  if k == "current_research" then return queue[1] end return get(t, k) end
+meta.__newindex = function(t, k, v) if k ~= "research_queue" then return set(t, k, v) end
+  queue = {} for _, name in ipairs(v or {}) do queue[#queue + 1] = techs[name] end end
+tech("a", {"red"}) tech("b", {"red"}, {"a"}) tech("c", {"red", "space"}) tech("done", {"red"})
+techs.done.researched = true tech("dig", {}, nil, {type = "mine-entity", entity = "calcite"})
+for i = 1, 6 do tech("x" .. i, {"red"}) end
+add("lab", "lab", 0, 0, {get_inventory = function() return object_("LuaInventory", {
+  get_contents = function() return {{name = "red", count = 5}} end}) end})"""
+
+    def queued(self, **params):
+        return [t["name"] for t in self.call("research", "research", **params)["queue"]]
+
+    def test_research_queue_can_be_reordered_and_shortened(self):
+        self.lua.execute(self.RESEARCH)
+        self.queued(start="x1")
+        self.queued(start="a")
+        self.queued(start="b")
+        # Its queued prerequisite moves along, and a removal takes dependent ones out.
+        self.assertEqual(self.queued(start="b", first=True), ["a", "b", "x1"])
+        self.assertEqual(self.queued(start="c", first=True), ["c", "a", "b", "x1"])
+        r = self.call("research", "research", remove="a")
+        self.assertEqual((r["removed"], r["queue_free"]), (["a", "b"], 5))
+        self.assertEqual(r["queue"][0]["packs_not_in_labs"], ["space"])
+        r = self.call("research", "research")
+        self.assertEqual(r["available"][0]["packs"], ["red"])
+        self.assertNotIn("x1", r["available"][0]["technologies"])
+        self.assertEqual(r["unlocked_by_doing"][0]["trigger"]["entity"], "calcite")
+
+    def test_refused_research_says_why(self):
+        self.lua.execute(self.RESEARCH)
+        for name, words in (
+            ("b", "needs these first: a"),
+            ("done", "already researched"),
+            ("dig", "not researched in labs"),
+            ("nope", "Unknown technology"),
+        ):
+            with self.assertRaisesRegex(Exception, words):
+                self.queued(start=name)
+        for name in ("x1", "x2", "x3", "x4", "x5", "x6", "a"):
+            self.queued(start=name)
+        with self.assertRaisesRegex(Exception, "queue is full"):
+            self.queued(start="c")
+        with self.assertRaisesRegex(Exception, "already in the queue, at place 7"):
+            self.queued(start="a")
 
     BELT_LINES = """
 prototypes.recipe = {smelt = object_("LuaRecipePrototype", {categories = {"smelting"},

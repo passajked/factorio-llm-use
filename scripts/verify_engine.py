@@ -50,7 +50,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.110"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.111"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -621,6 +621,47 @@ rcon.print('{{}}')""")
         assert not kept["all_powered"], kept
         check("the two sides of a power switch stay apart")
 
+    def research_queue():
+        """Reorder and shorten the real queue. This runs on a copy, so the old queue may go."""
+        setup = lua("""local f=game.forces.player f.research_queue={}
+for _,n in pairs{'logistic-science-pack','steel-processing','electronics'} do
+local t=f.technologies[n] if t and not t.researched then t.research_recursive() end end
+local blocked for name,t in pairs(f.technologies) do if t.enabled and not t.researched then
+for _,p in pairs(t.prerequisites) do if not p.researched then blocked=blocked or name end end end end
+rcon.print(helpers.table_to_json({blocked=blocked}))""")
+        seen = mcp.tool("research")
+        names = [n for group in seen["available"] for n in group["technologies"]]
+        print("INFO research:", len(names), json.dumps(seen["available"])[:600], flush=True)
+        print("INFO triggers:", json.dumps(seen["unlocked_by_doing"])[:300], flush=True)
+        one, two, three = names[:3]
+        mcp.tool("research", start=one)
+        mcp.tool("research", start=two)
+        lua("game.forces.player.research_progress=0.25 rcon.print('{}')")
+        moved = mcp.tool("research", start=three, first=True)
+        assert [t["name"] for t in moved["queue"]] == [three, one, two], moved
+        assert moved["current"] == three, moved
+        assert abs(moved["queue"][1]["progress"] - 0.25) < 0.01, moved
+        check("a technology can be put first, and the one before keeps its progress")
+        back = mcp.tool("research", remove=three)
+        assert [t["name"] for t in back["queue"]] == [one, two], back
+        assert abs(back["progress"] - 0.25) < 0.01, back
+        check("a technology can be taken out of the queue")
+
+        def refused(words, **arguments):
+            try:
+                mcp.tool("research", **arguments)
+            except RuntimeError as exc:
+                assert words in str(exc), exc
+                return
+            raise AssertionError(f"expected: {words}")
+
+        refused("needs these first", start=setup["blocked"])
+        refused("already in the queue", start=one)
+        for name in names[2:7]:
+            mcp.tool("research", start=name)
+        refused("queue is full", start=names[7])
+        check("refused research comes with the reason")
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -831,6 +872,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         belts,
         deliveries,
         respawn,
+        research_queue,
         patches,
         real_base,
     )
@@ -853,7 +895,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.110", root / "mods/factorio_llm_use_0.1.110"
+        PROJECT / "mod/factorio_llm_use_0.1.111", root / "mods/factorio_llm_use_0.1.111"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
