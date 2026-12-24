@@ -83,6 +83,10 @@ Module delivery by robots (0.1.105) passed in the headless engine on GitHub: fil
 clearing, and refusing a module that a recipe forbids. Rocket silos, beacons and platforms
 were not tried.
 
+The mine report (0.1.106) was compared with the ground in the headless engine: ore and well
+yield fell within 10% of the predicted rate, and a well stopped at the reported floor. Uranium,
+modules in drills and quality drills were not tried.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

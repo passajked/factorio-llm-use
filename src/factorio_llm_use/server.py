@@ -212,6 +212,39 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("power_stats", locals_to_params(locals()))
 
     @server.tool()
+    async def mine_report(
+        surface: str = "nauvis",
+        resource: str | None = None,
+        area: dict[str, Any] | None = None,
+    ) -> str:
+        """Show how much ore and oil each mine has left and when it runs out.
+
+        One row per mine, soonest first. ore_left counts only ore that its drills reach.
+        hours_at_full_speed is if every drill always runs; hours_at_recent_rate uses real output
+        of the last 10 minutes, shared out by the drills working right now, so it is an estimate.
+        first_dry lists the next drills to run dry. Oil never runs out: a well falls to a fifth of
+        its first yield (floor_percent), so read yield_points_lost_per_hour and floor_per_minute.
+        dry_drills have no ore left.
+        """
+        return await invoke("mine_report", locals_to_params(locals()))
+
+    @server.tool()
+    async def find_patches(
+        resource: str,
+        surface: str = "nauvis",
+        near: dict[str, float] | None = None,
+        area: dict[str, Any] | None = None,
+        min_amount: int = 0,
+        limit: int = 15,
+    ) -> str:
+        """Find ore patches or oil fields on the charted map, nearest to near (default 0, 0) first.
+
+        resource is a name such as iron-ore, copper-ore, coal, stone, uranium-ore or crude-oil.
+        own_drills is 0 for an untouched patch. nests_within_100 counts enemy nests close by.
+        """
+        return await invoke("find_patches", locals_to_params(locals()))
+
+    @server.tool()
     async def item_stock(
         surface: str = "nauvis",
         items: list[str] | None = None,

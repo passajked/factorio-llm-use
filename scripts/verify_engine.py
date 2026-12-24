@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.105"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.106"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -265,6 +265,71 @@ r[tostring(e.position.x)]=n end rcon.print(helpers.table_to_json(r))""")
             time.sleep(0.5)
         check("robots take modules out and none are lost")
 
+    def mines():
+        """Compare the report with what drills and a pumpjack really take out of the ground."""
+        lua(f"""local s=game.surfaces['{name}'] local f=remote.call('factorio_llm_use','get_agent').force
+local function make(n,x,y,o) local p={{name=n,position={{x,y}},force=f}}
+for k,v in pairs(o or {{}}) do p[k]=v end return assert(s.create_entity(p),n) end
+for x=0,7 do for y=0,4 do make('iron-ore',-49.5+x,40.5+y,{{amount=500,force='neutral'}}) end end
+make('electric-energy-interface',-40,36) make('substation',-40,40)
+for _,x in pairs{{-47.5,-44.5}} do local d=make('electric-mining-drill',x,42.5)
+make('steel-chest',d.drop_position.x,d.drop_position.y) end
+local oil=make('crude-oil',-35.5,45.5,{{amount=1500000,force='neutral'}}) oil.amount=310000
+make('pumpjack',-35.5,45.5) rcon.print('{{}}')""")
+        time.sleep(1)
+
+        def ground():
+            return lua(f"""local s=game.surfaces['{name}'] local n=0
+for _,e in pairs(s.find_entities_filtered{{name='iron-ore'}}) do n=n+e.amount end
+local o=s.find_entities_filtered{{name='crude-oil'}}[1]
+rcon.print(helpers.table_to_json({{tick=game.tick,ore=n,oil=o.amount,initial=o.initial_amount,
+least=o.prototype.minimum_resource_amount}}))""")
+
+        before = ground()
+        report = mcp.tool("mine_report", **where)
+        rows = {r["resource"]: r for r in report["mines"]}
+        iron, oil = rows["iron-ore"], rows["crude-oil"]
+        print("INFO mines:", json.dumps(iron), json.dumps(oil), flush=True)
+        assert iron["drills"] == 2 and iron["ore_left"] == before["ore"], (iron, before)
+
+        def run(ticks):
+            """Let the game run fast for this many ticks and return the ground before and after."""
+            first = ground()
+            lua("game.speed=20 rcon.print('{}')")
+            try:
+                deadline = time.monotonic() + 20
+                last = ground()
+                while last["tick"] - first["tick"] < ticks and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    last = ground()
+            finally:
+                lua("game.speed=1 rcon.print('{}')")
+            print("INFO ground:", json.dumps([first, last]), flush=True)
+            return first, last, (last["tick"] - first["tick"]) / 3600
+
+        first, last, minutes = run(1800)
+        taken = (first["ore"] - last["ore"]) / minutes
+        predicted = iron["ore_left"] / iron["hours_at_full_speed"] / 60
+        assert abs(taken - predicted) / predicted < 0.1, (taken, predicted)
+        check("ore runs out as fast as the report says")
+        lost = (first["oil"] - last["oil"]) / minutes
+        predicted = oil["yield_points_lost_per_hour"] / 100 * 300000 / 60
+        assert abs(lost - predicted) / predicted < 0.1, (lost, predicted)
+        check("oil loses yield as fast as the report says")
+        # Now just above the reported floor: the engine has to stop exactly there.
+        floor = oil["floor_yield_percent"] / 100 * 300000
+        lua(f"""local s=game.surfaces['{name}']
+s.find_entities_filtered{{name='crude-oil'}}[1].amount={floor + 50:.0f} rcon.print('{{}}')""")
+        first, last, minutes = run(1200)
+        assert last["oil"] == floor, (last, floor)
+        check("oil stops falling at the reported floor")
+
+    def patches():
+        found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
+        assert found["patches"][0]["tiles"] == 40, found
+        assert found["patches"][0]["own_drills"] == 2, found
+        check("patch search finds the mined patch")
+
     def radar():
         # Ghosts are only placed where the map is visible right now; give the radar time to start.
         deadline = time.monotonic() + 15
@@ -425,6 +490,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
     # Run every part, so one engine run shows all problems instead of only the first.
     problems = []
     needs_map = (
+        patches,
         slot_limit,
         inserter_filters,
         splitter,
@@ -452,6 +518,8 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         power,
         stock,
         batching,
+        mines,
+        patches,
         real_base,
     )
     for part in parts:
@@ -473,7 +541,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.105", root / "mods/factorio_llm_use_0.1.105"
+        PROJECT / "mod/factorio_llm_use_0.1.106", root / "mods/factorio_llm_use_0.1.106"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

@@ -168,7 +168,7 @@ class ModLuaTests(unittest.TestCase):
             {c: self.lua.table_from(dict.fromkeys(names, True)) for c, names in MEMBERS.items()}
         )
         self.lua.execute(WORLD, members)
-        for name in ("world", "robots", "agent", "blueprints", "stats", "space"):
+        for name in ("world", "robots", "agent", "blueprints", "stats", "space", "resources"):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
             loader(f"lib.{name}", source)
@@ -731,6 +731,108 @@ lab.item_request_proxy = add("item-request-proxy", "item-request-proxy", 1, 30, 
         self.assertEqual(
             (r["missing_items"][0]["name"], r["missing_items"][0]["needed"]), ("speed-module", 2)
         )
+
+    MINES = """
+defines.entity_status.no_minable_resources = 5
+local function resource(name, category, extra)
+  local fields = {name = name, type = "resource", resource_category = category,
+    mineable_properties = {mining_time = 1, products = {{type = extra and "fluid" or "item", name = name, amount = extra and 10 or 1}}}}
+  if extra then fields.infinite_resource, fields.normal_resource_amount = true, 300000
+    fields.minimum_resource_amount, fields.infinite_depletion_resource_amount = 60000, 10 end
+  prototypes.entity[name] = object_("LuaEntityPrototype", fields)
+end
+resource("iron-ore", "basic-solid") resource("coal", "basic-solid") resource("crude-oil", "basic-fluid", true)
+prototypes.entity.drill = object_("LuaEntityPrototype", {name = "drill", mining_speed = 0.5,
+  resource_categories = {["basic-solid"] = true}, resource_drain_rate_percent = 100})
+prototypes.entity.pumpjack = object_("LuaEntityPrototype", {name = "pumpjack", mining_speed = 1,
+  resource_categories = {["basic-fluid"] = true}, resource_drain_rate_percent = 100})
+function ore(name, x, y, amount) return add(name, "resource", x, y, {amount = amount, force = neutral}) end
+function drill(x, y, status, name, extra)
+  local e = {status = status or 1, speed_bonus = 0, productivity_bonus = 0.5,
+    mining_area = {left_top = {x = x - 2.5, y = y - 2.5}, right_bottom = {x = x + 2.5, y = y + 2.5}}}
+  for k, v in pairs(extra or {}) do e[k] = v end
+  return add(name or "drill", "mining-drill", x, y, e)
+end
+made = {["iron-ore"] = 45, ["crude-oil"] = 900}
+local function flows() return object_("LuaFlowStatistics", {get_flow_count = function(p) return made[p.name] or 0 end}) end
+player_force.get_item_production_statistics = flows player_force.get_fluid_production_statistics = flows"""
+
+    def test_mine_report_shares_overlapping_ore_and_dates_the_end(self):
+        self.lua.execute(self.MINES)
+        # Two drills share the middle tile. Each swings 30 times a minute.
+        self.lua.execute(
+            "ore('iron-ore',0,0,1800) ore('iron-ore',2,0,3600) ore('iron-ore',4,0,5400) drill(0,0) drill(4,0) drill(50,0,5)"
+        )
+        r = self.call("resources", "mine_report")
+        mine = r["mines"][0]
+        self.assertEqual((mine["drills"], mine["ore_left"]), (2, 10800))
+        self.assertEqual((mine["full_speed_per_minute"], mine["hours_at_full_speed"]), (90, 3))
+        # 45 items a minute with 50% productivity is 30 ore a minute.
+        self.assertEqual((mine["recent_per_minute"], mine["hours_at_recent_rate"]), (45, 6))
+        self.assertEqual(
+            mine["first_dry"][0], {"position": {"x": 0, "y": 0}, "ore": 3600, "hours": 2}
+        )
+        self.assertEqual((r["dry_drill_count"], r["dry_drills"][0]["position"]["x"]), (1, 50))
+        self.assertEqual(r["totals"][0]["ore_left"], 10800)
+
+    def test_separate_mines_and_other_ore_stay_separate(self):
+        self.lua.execute(self.MINES)
+        self.lua.execute(
+            "ore('iron-ore',0,0,100) ore('iron-ore',40,0,900) ore('coal',10,0,50) drill(0,0) drill(40,0,4) drill(10,0)"
+        )
+        r = self.call("resources", "mine_report")
+        self.assertEqual(
+            [(m["resource"], m["ore_left"]) for m in r["mines"]],
+            [("coal", 50), ("iron-ore", 100), ("iron-ore", 900)],
+        )
+        # Only the first iron drill works, so all recent iron is counted there.
+        self.assertEqual([m.get("recent_per_minute") for m in r["mines"][1:]], [45, 0])
+        self.assertNotIn("hours_at_recent_rate", r["mines"][2])
+        self.assertEqual(len(self.call("resources", "mine_report", resource="coal")["mines"]), 1)
+
+    def test_oil_falls_to_a_floor(self):
+        self.lua.execute(self.MINES)
+        self.lua.execute(
+            "ore('crude-oil',0,0,660000) ore('crude-oil',9,0,60000) drill(0,0,1,'pumpjack',{productivity_bonus=0})"
+            " drill(9,0,1,'pumpjack',{productivity_bonus=0})"
+        )
+        mine = self.call("resources", "mine_report")["mines"][0]
+        self.assertEqual((mine["yield_percent"], mine["floor_yield_percent"]), (240, 40))
+        self.assertEqual((mine["full_speed_per_minute"], mine["floor_per_minute"]), (1440, 240))
+        # 10 of 300000 every second is 12 points an hour, for the one well above its floor.
+        self.assertEqual(mine["yield_points_lost_per_hour"], 12)
+        self.assertAlmostEqual(mine["hours_to_floor_at_full_speed"], 16.7)
+
+    def test_a_rich_well_stops_at_a_fifth_of_its_first_yield(self):
+        self.lua.execute(self.MINES)
+        self.lua.execute(
+            "ore('crude-oil',0,0,660000).initial_amount = 1500000 drill(0,0,1,'pumpjack')"
+        )
+        mine = self.call("resources", "mine_report")["mines"][0]
+        self.assertEqual((mine["yield_percent"], mine["floor_yield_percent"]), (220, 100))
+
+    def test_patches_are_joined_sorted_and_only_from_the_charted_map(self):
+        self.lua.execute(self.MINES)
+        self.lua.execute(
+            "for x = 0, 19 do ore('iron-ore', 100.5 + x, 0.5, 10) end ore('iron-ore', 30.5, 0.5, 7)"
+            " ore('iron-ore', 900.5, 0.5, 5) drill(101, 0)"
+        )
+        r = self.call("resources", "find_patches", resource="iron-ore")
+        self.assertEqual(
+            [(p["ore"], p["tiles"], p["own_drills"]) for p in r["patches"]],
+            [(7, 1, 0), (200, 20, 1)],
+        )
+        self.assertIn("not charted", r["note"])
+        r = self.call(
+            "resources",
+            "find_patches",
+            resource="iron-ore",
+            near={"x": 120, "y": 0},
+            min_amount=100,
+        )
+        self.assertEqual((r["patch_count"], r["patches"][0]["distance"]), (1, 10))
+        with self.assertRaisesRegex(Exception, "Unknown resource"):
+            self.call("resources", "find_patches", resource="iron-plate")
 
     def test_status_explains_ghosts_out_of_range(self):
         self.lua.execute(

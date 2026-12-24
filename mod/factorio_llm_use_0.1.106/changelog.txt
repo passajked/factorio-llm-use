@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.106
+Date: 2026-12-24
+  Features:
+    - Added a mine report: ore and oil left, output, and when each mine and drill runs dry.
+    - Added a search for ore patches and oil fields on the charted map.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.105
 Date: 2026-12-24
   Features:
