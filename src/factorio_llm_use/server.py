@@ -212,6 +212,20 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("power_stats", locals_to_params(locals()))
 
     @server.tool()
+    async def read_belt(position: dict[str, float], surface: str = "nauvis") -> str:
+        """Show what is on a belt, lane by lane, and trace both lanes to where they really go.
+
+        Works for belts, underground belts, splitters and loaders. left and right are seen in the
+        direction of travel; side gives the compass side. goes_to lists the corners, splitters,
+        ends, joining side_belts and the machines that take items. comes_from lists what puts
+        items on. To follow a side belt back, read it at its position.
+        problems lists items that no machine further along takes, though machines there wait for
+        something else, and what put them on: such items end up blocking the lane. An empty list
+        says nothing about machines that are only full or unpowered.
+        """
+        return await invoke("read_belt", locals_to_params(locals()))
+
+    @server.tool()
     async def mine_report(
         surface: str = "nauvis",
         resource: str | None = None,

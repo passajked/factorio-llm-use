@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.106"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.107"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -324,6 +324,121 @@ s.find_entities_filtered{{name='crude-oil'}}[1].amount={floor + 50:.0f} rcon.pri
         assert last["oil"] == floor, (last, floor)
         check("oil stops falling at the reported floor")
 
+    def belts():
+        """Trace real belts and compare with where items really end up."""
+        lua(f"""local s=game.surfaces['{name}'] local f=remote.call('factorio_llm_use','get_agent').force
+local east,south=defines.direction.east,defines.direction.south
+local function make(n,x,y,o) local p={{name=n,position={{x,y}},force=f}}
+for k,v in pairs(o or {{}}) do p[k]=v end return assert(s.create_entity(p),n) end
+for x=-19.5,-10.5 do make('transport-belt',x,55.5,{{direction=east}}) end
+make('transport-belt',-15.5,53.5,{{direction=south}}) make('transport-belt',-15.5,54.5,{{direction=south}})
+make('underground-belt',-9.5,55.5,{{direction=east,type='input'}})
+make('underground-belt',-5.5,55.5,{{direction=east,type='output'}})
+make('splitter',-4.5,56,{{direction=east}})
+for x=-3.5,1.5 do make('transport-belt',x,55.5,{{direction=east}}) end
+for x=-3.5,-1.5 do make('transport-belt',x,56.5,{{direction=east}}) end
+make('transport-belt',-0.5,56.5,{{direction=south}})
+for y=57.5,61.5 do make('transport-belt',-0.5,y,{{direction=south}}) end
+for x=8.5,10.5 do make('transport-belt',x,55.5,{{direction=east}}) end
+make('splitter',11.5,56,{{direction=east}}) make('splitter',12.5,55,{{direction=east}})
+for x=13.5,16.5 do for y=54.5,55.5 do make('transport-belt',x,y,{{direction=east}}) end end
+for y=58.5,56.5,-1 do make('transport-belt',12.5,y,{{direction=defines.direction.north}}) end
+-- Two belts that side-load an underground entrance and an exit: each lets one lane in.
+for i,y in pairs{{47.5,49.5}} do for x=8.5,10.5 do make('transport-belt',x,y,{{direction=east}}) end end
+make('underground-belt',11.5,47.5,{{direction=south,type='input'}})
+make('underground-belt',11.5,49.5,{{direction=south,type='output'}})
+for y=50.5,52.5 do make('transport-belt',11.5,y,{{direction=south}}) end
+make('electric-energy-interface',-10,48) make('substation',-12,51) make('substation',3,51)
+-- An inserter's direction points at what it picks up from.
+make('inserter',-1.5,54.5,{{direction=south}}) make('lab',-1.5,52.5)
+make('inserter',0.5,59.5,{{direction=defines.direction.west}}) make('stone-furnace',2,59)
+make('steel-chest',-19.5,53.5) make('inserter',-19.5,54.5,{{direction=defines.direction.north}})
+make('steel-chest',-15.5,51.5) make('inserter',-15.5,52.5,{{direction=defines.direction.north}})
+rcon.print('{{}}')""")
+
+        def raw():
+            return lua(f"""local s,out=game.surfaces['{name}'],{{}}
+for _,e in pairs(s.find_entities_filtered{{type={{'transport-belt','underground-belt','splitter'}},
+area={{{{-20,47}},{{18,63}}}}}}) do for i=1,e.get_max_transport_line_index() do
+local l,to=e.get_transport_line(i),{{}}
+for _,o in pairs(l.output_lines) do to[#to+1]=o.owner.position.x..','..o.owner.position.y..'#'..o.index end
+local have={{}} for _,c in pairs(l.get_contents()) do have[c.name]=c.count end
+out[#out+1]={{at=e.position.x..','..e.position.y..'#'..i,x=e.position.x,y=e.position.y,i=i,
+len=l.line_length,to=to,have=have}} end end rcon.print(helpers.table_to_json(out))""")
+
+        def run(seconds):
+            lua("game.speed=10 rcon.print('{}')")
+            time.sleep(seconds)
+            lua("game.speed=1 rcon.print('{}')")
+            time.sleep(0.2)
+
+        def empty():
+            lua(f"""for _,e in pairs(game.surfaces['{name}'].find_entities_filtered{{
+type={{'transport-belt','underground-belt','splitter'}},area={{{{-20,47}},{{18,63}}}}}}) do
+for i=1,e.get_max_transport_line_index() do e.get_transport_line(i).clear() end end rcon.print('{{}}')""")
+
+        # Marker items that no machine takes show where each lane really ends.
+        def trace(x, y=55.5):
+            start = {"position": {"x": x, "y": y}, "surface": where["surface"]}
+            for lane, item in ((1, "iron-gear-wheel"), (2, "copper-cable")):
+                empty()
+                lua(f"""local b=game.surfaces['{name}'].find_entity('transport-belt',{{{x},{y}}})
+local l=b.get_transport_line({lane}) for i=0,3 do l.insert_at(i*0.25,{{name='{item}'}}) end
+rcon.print('{{}}')""")
+                side = "left" if lane == 1 else "right"
+                before = mcp.tool("read_belt", **start)["lanes"]
+                assert [i["item"] for i in before[side]["here"]] == [item], before[side]
+                assert not before["right" if lane == 1 else "left"]["here"], before
+                run(3)
+                report = mcp.tool("read_belt", **start)
+                real = {
+                    (r["x"], r["y"], "left" if r["i"] % 2 else "right")
+                    for r in raw()
+                    if item in r["have"]
+                }
+                for moment in (before, report["lanes"]):
+                    told = {
+                        (e["position"]["x"], e["position"]["y"], e["lane"])
+                        for e in moment[side]["goes_to"]["ends"]
+                    }
+                    assert real == told, (x, y, side, sorted(real), sorted(told))
+                assert not report["problems"], report["problems"]
+
+        trace(-18.5)
+        check("items end up on the belts and lanes that the trace names")
+        trace(8.5)
+        check("the trace holds for chained splitters and side-loading exits")
+        trace(8.5, 47.5)
+        trace(8.5, 49.5)
+        check("the trace knows which lane an underground belt lets in from the side")
+        start = {"position": {"x": -18.5, "y": 55.5}, "surface": where["surface"]}
+        empty()
+        # Coal side-loaded onto a science line, as happened in a real factory.
+        lua(f"""local s=game.surfaces['{name}']
+s.find_entity('steel-chest',{{-19.5,53.5}}).insert{{name='automation-science-pack',count=1000}}
+s.find_entity('steel-chest',{{-15.5,51.5}}).insert{{name='coal',count=1000}} rcon.print('{{}}')""")
+        run(12)
+        report = mcp.tool("read_belt", **start)
+        print("INFO blocked belt:", json.dumps(report), flush=True)
+        lanes = report["lanes"]
+        assert [i["item"] for i in lanes["right"]["here"]] == ["automation-science-pack"], lanes
+        science = lanes["right"]["comes_from"]["put_on_by"][0]
+        assert science["gives"] == ["automation-science-pack"], science
+        takers = {t["machine"]: t["takes"] for t in lanes["left"]["goes_to"]["takers"]}
+        assert set(takers) == {"lab", "stone-furnace"}, takers
+        joined = lanes["left"]["goes_to"]["side_belts"]
+        assert [(j["position"], j["onto_lane"]) for j in joined] == [
+            ({"x": -15.5, "y": 54.5}, "left")
+        ], joined
+        assert not lanes["right"]["goes_to"]["side_belts"], lanes["right"]
+        coal = [p for p in report["problems"] if p["item"] == "coal"]
+        assert coal and coal[0]["lanes"] == ["left"] and coal[0]["lane_full_there"], report[
+            "problems"
+        ]
+        assert coal[0]["put_on_by"][0]["at"] == [{"x": -15.5, "y": 51.5}], coal
+        assert coal[0]["farthest"]["y"] == 55.5, coal
+        check("coal blocking a science line is found, with the chest it comes from")
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -519,6 +634,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         stock,
         batching,
         mines,
+        belts,
         patches,
         real_base,
     )
@@ -541,7 +657,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.106", root / "mods/factorio_llm_use_0.1.106"
+        PROJECT / "mod/factorio_llm_use_0.1.107", root / "mods/factorio_llm_use_0.1.107"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

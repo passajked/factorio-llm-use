@@ -87,6 +87,11 @@ The mine report (0.1.106) was compared with the ground in the headless engine: o
 yield fell within 10% of the predicted rate, and a well stopped at the reported floor. Uranium,
 modules in drills and quality drills were not tried.
 
+The belt trace (0.1.107) was compared with marker items in the headless engine: they came to rest
+on exactly the belts and lanes that it named, through a side-load, a curve, an underground belt,
+chained splitters and side-loaded underground ends. It also found coal blocking a science line and
+the chest it came from. Loaders, linked belts and stacked items on belts were not tried.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

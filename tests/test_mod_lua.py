@@ -57,7 +57,7 @@ defines = {entity_status = {working = 1, no_power = 2, no_fuel = 3, full_output 
 prototypes = {item = {}, entity = {}, fluid = {water = {name = "water"}}}
 for _, n in ipairs{"stone-furnace", "steel-furnace", "transport-belt", "steel-chest", "inserter",
                    "iron-plate", "splitter", "assembling-machine-2", "roboport"} do
-  prototypes.item[n] = {name = n}
+  prototypes.item[n] = object("LuaItemPrototype", {name = n})
   prototypes.entity[n] = object("LuaEntityPrototype", {name = n, tile_width = 1, tile_height = 1, items_to_place_this = {{name = n, count = 1}},
     fast_replaceable_group = n:find("furnace") and "furnace" or n})
 end
@@ -168,7 +168,16 @@ class ModLuaTests(unittest.TestCase):
             {c: self.lua.table_from(dict.fromkeys(names, True)) for c, names in MEMBERS.items()}
         )
         self.lua.execute(WORLD, members)
-        for name in ("world", "robots", "agent", "blueprints", "stats", "space", "resources"):
+        for name in (
+            "world",
+            "robots",
+            "agent",
+            "blueprints",
+            "stats",
+            "space",
+            "resources",
+            "belts",
+        ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
             loader(f"lib.{name}", source)
@@ -731,6 +740,107 @@ lab.item_request_proxy = add("item-request-proxy", "item-request-proxy", 1, 30, 
         self.assertEqual(
             (r["missing_items"][0]["name"], r["missing_items"][0]["needed"]), ("speed-module", 2)
         )
+
+    BELT_LINES = """
+prototypes.recipe = {smelt = object_("LuaRecipePrototype", {categories = {"smelting"},
+  ingredients = {{type = "item", name = "iron-ore"}}, products = {{type = "item", name = "iron-plate"}}})}
+prototypes.item.coal = object_("LuaItemPrototype", {name = "coal", type = "item", fuel_categories = {"chemical"}})
+prototypes.entity.lab = object_("LuaEntityPrototype", {name = "lab", lab_inputs = {"red-science"}})
+local all = {}
+local function line_(owner, index)
+  local l = {owner = owner, index = index, line_length = 1, output_lines = {}, input_lines = {}, length = 0, items = {}}
+  l.get_contents = function() local out = {}
+    for name, count in pairs(l.items) do out[#out + 1] = {name = name, count = count} end return out end
+  l.get_detailed_contents = function() local out = {}
+    for name in pairs(l.items) do out[#out + 1] = {stack = {name = name}, position = 0} end return out end
+  l.get_line_item_position = function() return owner.position end
+  return l, object_("LuaTransportLine", l)
+end
+function belt(x, y, direction, kind)
+  local lines, raw, e = {}, {}, nil
+  e = add(kind or "transport-belt", kind or "transport-belt", x, y, {direction = direction or 4,
+    bounding_box = {left_top = {x = x - 0.4, y = y - 0.4}, right_bottom = {x = x + 0.4, y = y + 0.4}},
+    get_max_transport_line_index = function() return 2 end,
+    get_transport_line = function(i) return lines[i] end,
+    get_item_insert_specification = function(p) return p.y > y and 2 or 1, 0 end})
+  for i = 1, 2 do raw[i], lines[i] = line_(e, i) end
+  all[e] = {raw = raw, lines = lines}
+  return e
+end
+-- Neighbours as the game gives them: a belt's output is the belt in front of it.
+function wire()
+  local step = {[0] = {0, -1}, [4] = {1, 0}, [8] = {0, 1}, [12] = {-1, 0}}
+  for e in pairs(all) do e.belt_neighbours, e.belt_shape = {inputs = {}, outputs = {}}, "straight" end
+  for e in pairs(all) do
+    local s = step[e.direction]
+    for o in pairs(all) do
+      if o.position.x == e.position.x + s[1] and o.position.y == e.position.y + s[2] and (o.direction + 8) % 16 ~= e.direction then
+        table.insert(e.belt_neighbours.outputs, o) table.insert(o.belt_neighbours.inputs, e)
+      end
+    end
+  end
+end
+function put(e, i, name, count) all[e].raw[i].items[name] = count all[e].raw[i].length = all[e].raw[i].length + count end
+function row_(x, y, n) local first, last
+  for k = 0, n - 1 do last = belt(x + k, y) first = first or last end
+  return first, last end
+function move(from, to, extra)
+  local e = {pickup_position = from.position, drop_position = to.position, pickup_target = from, drop_target = to,
+    use_filters = false, inserter_filter_mode = "whitelist"}
+  for k, v in pairs(extra or {}) do e[k] = v end
+  return add("inserter", "inserter", from.position.x, from.position.y - 1, e)
+end
+function chest(x, y, item) return add("steel-chest", "container", x, y, {get_output_inventory = function()
+  return {get_contents = function() return {{name = item, count = 5}} end} end}) end"""
+
+    def test_read_belt_finds_coal_in_front_of_labs_and_its_source(self):
+        self.lua.execute(self.BELT_LINES)
+        self.lua.execute("""first, last = row_(0.5, 0.5, 6) wire()
+lab = add('lab', 'lab', 4.5, -3) c = chest(1.5, -2, 'coal')
+local b = surface.find_entities_filtered{position = {x=4.5,y=0.5}, type = 'transport-belt'}[1]
+local at = surface.find_entities_filtered{position = {x=1.5,y=0.5}, type = 'transport-belt'}[1]
+move(b, lab) move(c, at, {drop_position = {x = 1.5, y = 0.3}})
+put(b, 1, 'coal', 4) put(last, 1, 'coal', 4) put(first, 2, 'red-science', 2)""")
+        r = self.call("belts", "read_belt", position={"x": 0.5, "y": 0.5})
+        self.assertEqual(r["lanes"]["left"]["side"], "north")
+        self.assertEqual(r["lanes"]["right"]["here"], [{"item": "red-science", "count": 2}])
+        self.assertEqual(r["lanes"]["left"]["goes_to"]["takers"][0]["takes"], ["science packs"])
+        self.assertEqual(r["lanes"]["left"]["goes_to"]["ends"][0]["position"]["x"], 5.5)
+        self.assertEqual(len(r["problems"]), 1)
+        problem = r["problems"][0]
+        # The four at the very end are past the lab and block nothing by themselves.
+        self.assertEqual(
+            (problem["item"], problem["count"], problem["lanes"]), ("coal", 4, ["left"])
+        )
+        self.assertTrue(problem["lane_full_there"])
+        self.assertEqual(problem["put_on_by"][0]["at"], [{"x": 1.5, "y": -2}])
+
+    def test_read_belt_accepts_fuel_and_filters_and_side_loading(self):
+        self.lua.execute(self.BELT_LINES)
+        self.lua.execute("""first, last = row_(0.5, 0.5, 3)
+for y = -0.5, 3.5 do belt(3.5, y, 8) end wire()
+furnace = add('stone-furnace', 'furnace', 6, 1.5, {get_recipe = function() return nil end,
+  prototype = object_('LuaEntityPrototype', {crafting_categories = {smelting = true}}),
+  burner = object_('LuaBurner', {fuel_categories = {chemical = true}})})
+local at = surface.find_entities_filtered{position = {x=3.5,y=1.5}, type = 'transport-belt'}[1]
+i = move(at, furnace) put(first, 1, 'coal', 2)""")
+        spot = {"position": {"x": 0.5, "y": 0.5}}
+        r = self.call("belts", "read_belt", **spot)
+        self.assertFalse(r["problems"])
+        self.assertEqual([e["lane"] for e in r["lanes"]["left"]["goes_to"]["ends"]], ["right"])
+        r2 = self.call("belts", "read_belt", position={"x": 3.5, "y": 2.5})
+        self.assertEqual(r2["lanes"]["right"]["comes_from"]["belts"], 7)
+        self.assertEqual(r2["lanes"]["left"]["comes_from"]["belts"], 4)
+        top = self.call("belts", "read_belt", position={"x": 3.5, "y": -0.5})["lanes"]
+        self.assertFalse(top["left"]["goes_to"]["side_belts"])
+        side = top["right"]["goes_to"]["side_belts"]
+        self.assertEqual([(s["position"]["x"], s["items"]) for s in side], [(2.5, {})])
+        self.lua.execute("""i.use_filters = true i.filter_slot_count = 1
+i.get_filter = function() return {name = 'iron-ore'} end""")
+        r = self.call("belts", "read_belt", **spot)
+        self.assertEqual(r["problems"][0]["item"], "coal")
+        with self.assertRaisesRegex(Exception, "No belt"):
+            self.call("belts", "read_belt", position={"x": 50, "y": 50})
 
     MINES = """
 defines.entity_status.no_minable_resources = 5

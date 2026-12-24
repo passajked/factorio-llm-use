@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.107
+Date: 2026-12-24
+  Features:
+    - Added a belt report: items per lane, what puts them there, where they go and who takes them.
+    - It finds items stuck in front of machines that never take them, and what put them there.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.106
 Date: 2026-12-24
   Features:
