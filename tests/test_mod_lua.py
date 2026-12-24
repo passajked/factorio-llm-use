@@ -82,7 +82,7 @@ local function has(list, v)
   return false
 end
 local function corners(a) return a.left_top or a[1], a.right_bottom or a[2] end
-local known = {area=1, position=1, radius=1, name=1, type=1, force=1, to_be_deconstructed=1, to_be_upgraded=1}
+local known = {area=1, position=1, radius=1, name=1, type=1, force=1, to_be_deconstructed=1, to_be_upgraded=1, ghost_type=1}
 local function find(f)
   local out = {}
   for k in pairs(f) do assert(known[k], "unknown filter " .. tostring(k)) end
@@ -94,6 +94,7 @@ local function find(f)
       ok = ok and math.abs(p.x - f.position.x) <= r and math.abs(p.y - f.position.y) <= r end
     if f.name then ok = ok and has(f.name, e.name) end
     if f.type then ok = ok and has(f.type, e.type) end
+    if f.ghost_type then ok = ok and e.type == "entity-ghost" and e.ghost_type == f.ghost_type end
     if f.force then ok = ok and (f.force == e.force or f.force == e.force.name) end
     if f.to_be_deconstructed then ok = ok and e.to_be_deconstructed() end
     if f.to_be_upgraded then ok = ok and e.to_be_upgraded() end
@@ -178,6 +179,7 @@ class ModLuaTests(unittest.TestCase):
             "resources",
             "belts",
             "logistics",
+            "wires",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -831,6 +833,51 @@ function run(ticks) for _ = 1, ticks do game.tick = game.tick + 1 agent_module.t
         self.assertIsNone(self.lua.eval("state.last_death"))
         self.lua.execute("state.trip = nil run(700)")
         self.assertTrue(self.lua.eval("state.agent.valid"))
+
+    POLES = """
+defines.wire_connector_id = {pole_copper = 5, power_switch_left_copper = 5, power_switch_right_copper = 6}
+prototypes.entity.pole = object_("LuaEntityPrototype", {name = "pole", get_max_wire_distance = function() return 9 end})
+wires_made = {}
+local function connector(e, id, network)
+  local c, links = nil, {}
+  c = object_("LuaWireConnector", {owner = e, wire_connector_id = id, network_id = network or 0,
+    is_ghost = e.type == "entity-ghost", connections = links,
+    can_wire_reach = function() return true end,
+    connect_to = function(o) links[#links + 1] = {target = o} o.connections[#o.connections + 1] = {target = c}
+      wires_made[#wires_made + 1] = e.position.x .. ">" .. o.owner.position.x return true end})
+  return c
+end
+function pole(x, network)
+  local own = {}
+  local e = add("pole", network and "electric-pole" or "entity-ghost", x, 0,
+    {electric_network = network and {parent_network = {flow_last_tick = {maximum_production = network < 9 and 5 or 0}}},
+    ghost_type = not network and "electric-pole" or nil, ghost_prototype = prototypes.entity.pole})
+  own[5] = connector(e, 5, network) e.get_wire_connector = function(id) return own[id] end
+  return e
+end
+function switch(x, left, right)
+  local e, own = add("power-switch", "power-switch", x, 0), {}
+  own[5], own[6] = connector(e, 5, left), connector(e, 6, right)
+  e.get_wire_connector = function(id) return own[id] end
+end"""
+
+    def test_new_poles_join_the_base_with_the_fewest_wires(self):
+        self.lua.execute(self.POLES)
+        self.lua.execute("pole(0, 1) pole(3, 1) pole(9) pole(12) pole(20) pole(40)")
+        r = self.call("wires", "wire_poles", area=self.AREA, dry_run=True)
+        self.assertEqual((r["wires_added"], self.lua.eval("#wires_made")), (3, 0))
+        r = self.call("wires", "wire_poles", area=self.AREA)
+        self.assertEqual(sorted(self.lua.eval("wires_made").values()), ["12>20", "3>9", "9>12"])
+        self.assertEqual((r["networks"], r["separate"][1]["poles"]), (2, 1))
+        self.assertEqual([g["powered"] for g in r["separate"]], [True, False])
+        self.assertFalse(r["all_powered"])
+        self.assertEqual(self.call("wires", "wire_poles", area=self.AREA)["wires_added"], 0)
+
+    def test_poles_never_bridge_a_power_switch(self):
+        self.lua.execute(self.POLES)
+        self.lua.execute("pole(0, 1) pole(6, 2) switch(3, 1, 2) pole(3)")
+        r = self.call("wires", "wire_poles", area=self.AREA)
+        self.assertEqual((r["wires_added"], r["networks"]), (1, 2))
 
     BELT_LINES = """
 prototypes.recipe = {smelt = object_("LuaRecipePrototype", {categories = {"smelting"},

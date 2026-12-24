@@ -1,5 +1,6 @@
 local world = require("lib.world")
 local robots = require("lib.robots")
+local wires = require("lib.wires")
 local M = {operations = {}}
 
 local function attempt(fn)
@@ -387,9 +388,25 @@ M.operations.plan_apply = function(s, p)
     error(tostring(reason))
   end
   plan.status, plan.applied_tick, plan.created_ghosts = "applied", game.tick, #created
+  -- Blueprint poles do not connect themselves, so do it now; robots build the wires with them.
+  local poles = {}
+  for _, ghost in pairs(created) do
+    if ghost.valid and ghost.type == "entity-ghost" and ghost.ghost_type == "electric-pole" then poles[#poles + 1] = ghost end
+  end
+  local power
+  if #poles > 0 then
+    local wired, value = pcall(wires.join, surface, game.forces[plan.force], poles)
+    power = wired and value or {error = tostring(value)}
+    if wired then
+      value.joined = nil
+      if not value.all_powered then
+        value.warning = "Some new poles reach no powered pole. Add poles to close the gap, then use wire_poles"
+      end
+    end
+  end
   return {plan_id = plan.id, status = "applied", created_ghosts = #created,
           not_placed_count = missing_count, not_placed = missing, positions_uncertain = uncertain or nil,
-          check_error = check_error,
+          check_error = check_error, power = power,
           note = "Native construction robots may build these ghosts immediately if supplied."}
 end
 

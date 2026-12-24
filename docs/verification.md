@@ -101,6 +101,11 @@ Death and return (0.1.109) ran in the headless engine: a killed character came b
 seconds, reports kept working meanwhile, and mining the body returned every item. A death while
 travelling or on another planet was only tried against the stand-in.
 
+Pole wiring (0.1.110) ran in the headless engine. Poles from blueprint text without wires came up
+unconnected, which reproduces the fault. They were connected afterwards, wires given to ghosts were
+there once robots had built them, and a power switch was not bridged. Wiring inside apply_plan needs
+a map that a player has seen, so the engine check for it runs only with a real save.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

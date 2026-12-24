@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.110
+Date: 2026-12-24
+  Features:
+    - Added a tool that connects electric poles in an area, without bridging power switches.
+  Bugfixes:
+    - Poles placed by a plan are wired to each other and to the poles around them.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.109
 Date: 2026-12-24
   Features:

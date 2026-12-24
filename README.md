@@ -1,6 +1,6 @@
 # Factorio LLM Use
 
-<img src="mod/factorio_llm_use_0.1.109/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
+<img src="mod/factorio_llm_use_0.1.110/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
 
 A general Factorio 2.1 toolset for an LLM assistant, using MCP, local RCON and a
 persistent game mod. It operates without desktop input and creates its own AI
@@ -115,6 +115,7 @@ construction in an area, or an item count; `construction_status` explains a hold
 including travel by the AI character. They use real rockets, pods, items and weight limits.
 
 `batch` sends many settings changes, transfers, placements and robot orders in one call.
+Plans wire their electric poles, and `wire_poles` repairs poles that stand without wires.
 `request_items` has logistic robots bring items to the AI character.
 `read_belt` shows each lane of a belt, traces it to its ends, and names items that block it.
 `mine_report` and `find_patches` show what ore and oil is left, when it runs out, and where

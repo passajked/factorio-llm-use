@@ -580,8 +580,24 @@ def create_server(bridge: Bridge) -> MCPServer:
         clear_nature=true: trees and rocks in the way are marked for robots to remove, and
         everything that can be placed is placed. Buildings are never removed. Always read
         not_placed_count and not_placed: they list pieces that got no ghost, and why.
+        New electric poles are wired to each other and to poles in reach. power tells the wires
+        added; a warning there means that some of them reach no powered pole.
         """
         return await invoke("plan_apply", locals_to_params(locals()))
+
+    @server.tool()
+    async def wire_poles(
+        area: dict[str, Any], surface: str | None = None, dry_run: bool = False
+    ) -> str:
+        """Connect the electric poles in an area to each other and to poles in reach around it.
+
+        Repairs poles that robots built without wires. It adds only the wires needed to make one
+        network, shortest first, at any distance from the character, and also works on ghosts.
+        Networks on two sides of a power switch stay apart. all_powered=false means that some poles
+        still have no power right now, mostly because a gap is too wide: separate lists them.
+        dry_run=true changes nothing.
+        """
+        return await invoke("wire_poles", locals_to_params(locals()))
 
     @server.tool()
     async def robot_deconstruct(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import queue
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -48,7 +50,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.109"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.110"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -542,6 +544,83 @@ rcon.print('{{}}')""")
         assert "body" not in status["last_death"], status
         check("it gets everything back from its body")
 
+    def pole_row():
+        """Three poles as blueprint text without wires, as a model writes it."""
+        entities = [
+            {
+                "entity_number": n + 1,
+                "name": "medium-electric-pole",
+                "position": {"x": 0.5, "y": 7 * n + 0.5},
+            }
+            for n in range(3)
+        ]
+        version = 2 * 2**48 + 1 * 2**32
+        data = {"blueprint": {"item": "blueprint", "version": version, "entities": entities}}
+        return "0" + base64.b64encode(zlib.compress(json.dumps(data).encode())).decode()
+
+    def pole_wires():
+        """Poles from such text come up without wires; the tool must connect them."""
+        spot = area(-5, 6, -2, 45)
+
+        def place(y):
+            made = lua(f"""local s=game.surfaces['{name}'] local f=remote.call('factorio_llm_use','get_agent').force
+local inv=game.create_inventory(1) local b=inv[1] b.set_stack{{name='blueprint'}} b.import_stack('{pole_row()}')
+local g=b.build_blueprint{{surface=s,force=f,position={{-3.5,{y}}},skip_fog_of_war=false,raise_built=true}}
+inv.destroy() rcon.print(helpers.table_to_json({{n=#g}}))""")
+            assert made["n"] == 3, made
+
+        def built():
+            waited = mcp.tool(
+                "wait_for",
+                condition="construction",
+                area=spot,
+                timeout_seconds=20,
+                stall_seconds=20,
+                **where,
+            )
+            assert waited["reason"] == "done", waited
+            return lua(f"""local s,out=game.surfaces['{name}'],{{}} local id=defines.wire_connector_id.pole_copper
+local main=s.find_entity('substation',{{-3,0}}).get_wire_connector(id,true).network_id
+for _,e in pairs(s.find_entities_filtered{{name='medium-electric-pole',area={{{{-5,6}},{{-2,45}}}}}}) do
+local c=e.get_wire_connector(id,true) out[#out+1]={{x=e.position.x,y=e.position.y,
+wires=c.real_connection_count,main=c.network_id==main}} end rcon.print(helpers.table_to_json(out))""")
+
+        lua(f"""game.surfaces['{name}'].find_entity('storage-chest',{{4.5,0.5}}).insert{{
+name='medium-electric-pole',count=20}} rcon.print('{{}}')""")
+        place(15.5)
+        bare = built()
+        print("INFO poles as robots build them:", json.dumps(bare), flush=True)
+        assert len(bare) == 3 and not all(p["main"] for p in bare), bare
+        dry = mcp.tool("wire_poles", area=spot, dry_run=True, **where)
+        assert built() == bare, "dry_run changed the wires"
+        done = mcp.tool("wire_poles", area=spot, **where)
+        print("INFO wires:", json.dumps([dry, done]), flush=True)
+        assert not done["separate"] and done["all_powered"], done
+        assert dry["wires_added"] == done["wires_added"] > 0, (dry, done)
+        assert all(p["main"] for p in built()), built()
+        check("standing poles without wires are connected to the base")
+        place(36.5)
+        done = mcp.tool("wire_poles", area=spot, **where)
+        assert done["wires_added"] == 2, done
+        after = built()
+        print("INFO ghosts wired before building:", json.dumps([done, after]), flush=True)
+        assert len(after) == 6 and all(p["main"] and p["wires"] for p in after), after
+        check("wires given to ghosts are there when robots have built the poles")
+        lua(f"""local s=game.surfaces['{name}'] local f=remote.call('factorio_llm_use','get_agent').force
+local id=defines.wire_connector_id
+local a=s.create_entity{{name='medium-electric-pole',position={{28.5,-30.5}},force=f}}
+local b=s.create_entity{{name='medium-electric-pole',position={{34.5,-30.5}},force=f}}
+for _,e in pairs{{a,b}} do e.get_wire_connector(id.pole_copper,true).disconnect_all() end
+local w=s.create_entity{{name='power-switch',position={{31.5,-33}},force=f}}
+a.get_wire_connector(id.pole_copper,true).connect_to(w.get_wire_connector(id.power_switch_left_copper,true))
+b.get_wire_connector(id.pole_copper,true).connect_to(w.get_wire_connector(id.power_switch_right_copper,true))
+rcon.print('{{}}')""")
+        kept = mcp.tool("wire_poles", area=area(27, -36, 36, -28), **where)
+        print("INFO switch:", json.dumps(kept), flush=True)
+        assert kept["wires_added"] == 0 and kept["networks"] == 2, kept
+        assert not kept["all_powered"], kept
+        check("the two sides of a power switch stay apart")
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -626,6 +705,17 @@ rcon.print(helpers.table_to_json({{x1=x1,y1=y1,x2=x2,y2=y2}}))""")
             applied["not_placed_count"] == 1
             and missing[0]["position"] == {"x": -9.5, "y": 20.5}
             and missing[0].get("obstacle") == "steel-chest",
+        )
+
+        poles = mcp.tool("import_blueprint", data=pole_row())
+        part = {"ref": poles["ref"], "position": {"x": 3.5, "y": 15.5}, "direction": 0}
+        made = mcp.tool("create_plan", components=[part], **where)["id"]
+        applied = mcp.tool("apply_plan", plan_id=made, mode="ghosts")
+        print("INFO plan with poles:", json.dumps(applied), flush=True)
+        power = applied["power"]
+        check(
+            "a plan wires its poles to the base",
+            power["poles"] == 3 and power["all_powered"] and not power["separate"],
         )
 
     def words_for_status():
@@ -730,6 +820,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         radar,
         footprint,
         sites_count_rocks,
+        pole_wires,
         plans,
         words_for_status,
         rates,
@@ -762,7 +853,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.109", root / "mods/factorio_llm_use_0.1.109"
+        PROJECT / "mod/factorio_llm_use_0.1.110", root / "mods/factorio_llm_use_0.1.110"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
