@@ -3,6 +3,7 @@ local world = require("lib.world")
 local blueprints = require("lib.blueprints")
 local robots = require("lib.robots")
 local stats = require("lib.stats")
+local space = require("lib.space")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -11,7 +12,7 @@ end
 
 local operations = {}
 for _, group in ipairs({agent.operations, world.operations, blueprints.operations,
-                         robots.operations, stats.operations}) do
+                         robots.operations, stats.operations, space.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 -- Several quick operations in one request, in order and in one game tick. Each keeps its own
@@ -42,7 +43,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.102", factorio_version = script.active_mods.base,
+  return {version = "0.1.103", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()
@@ -66,6 +67,7 @@ commands.add_command("llm-use", "Factorio LLM Use RCON bridge", function(command
   local handler = operations[request.operation]
   local ok, result = pcall(function()
     assert(handler, "Unknown operation: " .. tostring(request.operation))
+    space.refind(s)
     return handler(s, request.params or {})
   end)
   local encoded, response = pcall(helpers.table_to_json, {id = request.id, ok = ok, tick = game.tick,
@@ -88,6 +90,11 @@ script.on_event(defines.events.on_tick, function() agent.tick(state()) end)
 script.on_event(defines.events.on_script_path_request_finished, function(event)
   agent.path_finished(state(), event)
 end)
+
+for _, name in ipairs{"on_cargo_pod_started_ascending", "on_cargo_pod_finished_ascending",
+                     "on_cargo_pod_finished_descending"} do
+  script.on_event(defines.events[name], function(event) space.pod_event(state(), event) end)
+end
 
 remote.add_interface("factorio_llm_use", {
   get_agent = function() return state().agent end,

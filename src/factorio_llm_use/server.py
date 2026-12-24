@@ -319,6 +319,7 @@ def create_server(bridge: Bridge) -> MCPServer:
     ) -> str:
         """Transfer real items to/from a nearby entity.
 
+        For rocket cargo use inventory="rocket_silo_rocket" on the silo.
         Discover inventory indices with inspect_entity. inventory accepts a numeric index
         or a defines.inventory name. No per-entity role whitelist.
         """
@@ -568,7 +569,9 @@ def create_server(bridge: Bridge) -> MCPServer:
 
     @server.tool()
     async def wait_for(
-        condition: Literal["action", "construction", "items"],
+        condition: Literal[
+            "action", "construction", "items", "rocket_ready", "platform_at", "agent_arrived"
+        ],
         timeout_seconds: float = 120,
         stall_seconds: float = 60,
         action_id: str | None = None,
@@ -579,12 +582,17 @@ def create_server(bridge: Bridge) -> MCPServer:
         position: dict[str, float] | None = None,
         item: str | None = None,
         count: int = 1,
+        platform: str | int | None = None,
+        location: str | None = None,
     ) -> str:
         """Wait inside this one call instead of polling. Game time keeps running.
 
         action: the character's current walk, craft or mining job (or action_id) has ended.
         construction: robots finished all ghosts, removals and upgrades in area. Give an area.
         items: an entity holds at least count of item. Pick it by unit_number or position.
+        rocket_ready: a silo, picked by unit_number or position, has a rocket ready.
+        platform_at: the platform stands at location, such as "vulcanus".
+        agent_arrived: the travelling character has left its pod, on a platform or a planet.
         Returns reason: done, stalled (no progress for stall_seconds) or timeout, with the last
         status. Construction that did not finish also returns why. timeout_seconds is at most 600.
         """
@@ -604,6 +612,46 @@ def create_server(bridge: Bridge) -> MCPServer:
             )
             if reason != "done":
                 value = await read("construction_status", where)
+            result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+        elif condition == "rocket_ready":
+            silo = {
+                "unit_number": unit_number,
+                "name": name,
+                "position": position,
+                "surface": surface,
+            }
+            reason, value, waited = await poll(
+                lambda: read("silo_status", silo),
+                lambda v: v["ready"],
+                lambda v: (v["status"], v["parts"]),
+                timeout_seconds,
+                stall_seconds,
+                2,
+            )
+            result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+        elif condition == "platform_at":
+            if platform is None or not location:
+                raise ToolError("Give the platform and the location to wait for")
+            reason, value, waited = await poll(
+                lambda: read("space_status", {"platform": platform, "brief": True}),
+                lambda v: v["platforms"][0].get("at") == location,
+                lambda v: (v["platforms"][0]["state"], str(v["platforms"][0].get("travelling"))),
+                timeout_seconds,
+                stall_seconds,
+                2,
+            )
+            value = value["platforms"][0]
+            result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
+        elif condition == "agent_arrived":
+            reason, value, waited = await poll(
+                lambda: read("space_status", {"brief": True}),
+                lambda v: v["agent"]["alive"] and v["agent"].get("inside") != "cargo_pod",
+                lambda v: (v["agent"].get("surface"), v["agent"].get("inside")),
+                timeout_seconds,
+                None,
+                1,
+            )
+            value = value["agent"]
             result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
         else:
             if not item:
@@ -625,6 +673,106 @@ def create_server(bridge: Bridge) -> MCPServer:
             )
             result = {"reason": reason, "waited_seconds": round(waited, 1), "status": value}
         return json.dumps({"ok": True, "result": result}, ensure_ascii=False)
+
+    @server.tool()
+    async def space_status(platform: str | int | None = None, brief: bool = False) -> str:
+        """Show space platforms, silos, landing pads and where the AI character is travelling.
+
+        Platforms show location or progress, route, cargo, requests, thruster fuel and damage.
+        brief=true returns only the character and where each platform is.
+        """
+        return await invoke("space_status", locals_to_params(locals()))
+
+    @server.tool()
+    async def create_platform(
+        name: str, planet: str = "nauvis", starter_pack: str = "space-platform-starter-pack"
+    ) -> str:
+        """Create a space platform in orbit. It stays empty until a rocket brings its starter pack.
+
+        Use only when the assigned task asks for a new platform.
+        """
+        return await invoke("create_platform", locals_to_params(locals()))
+
+    @server.tool()
+    async def launch_rocket(
+        platform: str | int,
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        surface: str | None = None,
+        board: bool = False,
+        allow_empty: bool = False,
+    ) -> str:
+        """Launch a finished rocket from a silo to a platform in orbit of the same planet.
+
+        This uses up a rocket and cannot be undone. Use only when the assigned task explicitly
+        says to launch. Load cargo first with transfer_items, inventory="rocket_silo_rocket".
+        Overloaded rockets are refused. The first rocket to a new platform must carry its
+        starter pack. board=true also sends the AI character: it must stand next to the silo
+        with an empty inventory, and cannot work on Nauvis until it returns. Check first that it
+        has a way back.
+        """
+        return await invoke("launch_rocket", locals_to_params(locals()))
+
+    @server.tool()
+    async def drop_from_platform(
+        platform: str | int,
+        items: list[dict[str, Any]] | None = None,
+        agent: bool = False,
+        position: dict[str, float] | None = None,
+        exact: bool = False,
+    ) -> str:
+        """Send one cargo pod from a platform down to the planet below it.
+
+        items: [{name, count, quality?}] from the hub; one pod takes what fits, and left tells
+        what stayed. agent=true sends the AI character down as well. Without a position the pod
+        goes to a landing pad if there is one. Use only when the assigned task calls for it.
+        Regular deliveries are better set up with set_cargo_requests on a landing pad.
+        """
+        return await invoke("drop_from_platform", locals_to_params(locals()))
+
+    @server.tool()
+    async def set_platform_route(
+        platform: str | int,
+        stops: list[dict[str, Any]] | None = None,
+        go_to_stop: int | None = None,
+        paused: bool | None = None,
+    ) -> str:
+        """Set a platform's repeating route, jump to a stop, or pause and resume it.
+
+        stops replaces the whole route: [{location, wait: [conditions], allows_unloading?}], and
+        [] clears it. Conditions: {type: "time" or "inactivity", seconds}, {type: "item_count" or
+        "fluid_count", name, comparator, count}, {type: "request_satisfied" or
+        "request_not_satisfied", name}, {type: "any_planet_import_zero", planet?}, and
+        "all_requests_satisfied", "any_request_not_satisfied", "any_request_zero", "full",
+        "empty", "not_empty", "passenger_present", "passenger_not_present". Add compare: "or" to
+        a condition; the default is "and". Stops count from 1. Set the route with paused=true,
+        check fuel, ammunition and power, then resume.
+        """
+        return await invoke("set_platform_route", locals_to_params(locals()))
+
+    @server.tool()
+    async def set_cargo_requests(
+        platform: str | int | None = None,
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        surface: str | None = None,
+        requests: list[dict[str, Any]] | None = None,
+        automatic_requests: bool | None = None,
+        request_construction_materials: bool | None = None,
+        provide_to_platforms: bool | None = None,
+        trash_unrequested: bool | None = None,
+    ) -> str:
+        """Set what a platform hub, cargo landing pad or requester chest asks for.
+
+        requests replaces the entity's own list: [{item, min, max?, quality?, import_from?,
+        minimum_delivery?}]; [] clears it. import_from names the planet a platform loads from.
+        A landing pad's requests are delivered by platforms in orbit that hold the items.
+        automatic_requests (silo): logistic robots load what platforms in orbit ask for.
+        request_construction_materials and provide_to_platforms belong to a platform hub.
+        """
+        return await invoke("set_cargo_requests", locals_to_params(locals()))
 
     @server.tool()
     async def shoot_at(position: dict[str, float], seconds: float = 2) -> str:

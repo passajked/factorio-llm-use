@@ -67,7 +67,7 @@ substitute for the engine suite.
 Version 0.1.100 adds engine checks for remote settings, robot removal and upgrades,
 `clear_nature`, missing-piece reports and `wait_for`. Version 0.1.101 adds checks for status
 names, rates, power, stock and area reports, and 0.1.102 for batches. They were written
-without access to the game; the 0.1.101 and 0.1.102 checks have not been run yet. `tests/test_mod_lua.py` runs the mod's Lua against a
+without access to the game; the 0.1.101 to 0.1.103 checks have not been run yet. Space checks run with `--only-space`. `tests/test_mod_lua.py` runs the mod's Lua against a
 stand-in that rejects names missing from the runtime API; it needs `lupa` and is skipped
 without it.
 

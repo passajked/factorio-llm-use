@@ -1,4 +1,14 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.103
+Date: 2026-12-24
+  Features:
+    - Rockets can be launched to a platform, with cargo and with the AI character on board.
+    - Platforms can be created, given a route, and used to drop cargo or the character to a planet.
+    - Cargo requests can be set on platform hubs, landing pads and requester chests.
+    - Added a status report for platforms, silos, landing pads and the travelling character.
+  Changes:
+    - Plans, stock, power, settings and construction status now work on space platforms.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.102
 Date: 2026-12-24
   Features:

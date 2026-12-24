@@ -32,6 +32,8 @@ end
 function object_(...) return object(...) end
 function object(class, fields)
   local store = fields
+  if store.valid == nil then store.valid = true end
+  if store.object_name == nil then store.object_name = class end
   return setmetatable({}, {
     __index = function(_, k)
       if type(k) == "string" and not allowed[class][k] then error(class .. " has no member " .. k, 2) end
@@ -46,7 +48,11 @@ end
 
 defines = {entity_status = {working = 1, no_power = 2, no_fuel = 3, full_output = 4},
   flow_precision_index = {one_minute = 1, ten_minutes = 2, one_hour = 3, ten_hours = 4},
-  inventory = {chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6}, build_mode = {normal = 0, forced = 1},
+  inventory = {chest = 1, item_main = 1, roboport_robot = 5, roboport_material = 6, rocket_silo_rocket = 7,
+    hub_main = 8, cargo_landing_pad_main = 9, cargo_unit = 10},
+  rocket_silo_status = {building_rocket = 0, rocket_ready = 7},
+  space_platform_state = {waiting_for_starter_pack = 0, waiting_at_station = 7},
+  cargo_destination = {station = 2, surface = 3, space_platform = 4}, build_mode = {normal = 0, forced = 1},
   direction = {north = 0}, shooting = {not_shooting = 0}, rail_direction = {}, rail_connection_direction = {}}
 prototypes = {item = {}, entity = {}, fluid = {water = {name = "water"}}}
 for _, n in ipairs{"stone-furnace", "steel-furnace", "transport-belt", "steel-chest", "inserter",
@@ -162,7 +168,7 @@ class ModLuaTests(unittest.TestCase):
             {c: self.lua.table_from(dict.fromkeys(names, True)) for c, names in MEMBERS.items()}
         )
         self.lua.execute(WORLD, members)
-        for name in ("world", "robots", "agent", "blueprints", "stats"):
+        for name in ("world", "robots", "agent", "blueprints", "stats", "space"):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
             loader(f"lib.{name}", source)
@@ -256,6 +262,243 @@ add('inserter','inserter',50,0,filtered(5)) add('inserter','inserter',52,0,filte
         self.assertEqual(r["results"][0]["result"]["settings"]["filters"][0]["name"], "iron-plate")
         with self.assertRaisesRegex(Exception, "cannot be batched"):
             batch({"operation": "batch", "params": {}})
+
+    SPACE = """
+prototypes.space_location = {nauvis = {name = "nauvis"}, vulcanus = {name = "vulcanus"}, gleba = {name = "gleba"}}
+prototypes.item["space-platform-starter-pack"] = {name = "space-platform-starter-pack"}
+function store(limit)
+  local held = {}
+  local function name(i) return type(i) == "table" and i.name or i end
+  local inv = {max_weight = limit, get_contents = function() local out = {}
+      for n, c in pairs(held) do if c > 0 then out[#out + 1] = {name = n, count = c, quality = "normal"} end end return out end,
+    get_item_count = function(i) return held[name(i)] or 0 end,
+    insert = function(i) held[i.name] = (held[i.name] or 0) + i.count return i.count end,
+    remove = function(i) held[i.name] = held[i.name] - i.count return i.count end,
+    is_empty = function() for _, c in pairs(held) do if c > 0 then return false end end return true end}
+  local proxy = object_("LuaInventory", setmetatable({}, {__index = function(_, k)
+    if k == "weight" then local w = 0 for _, c in pairs(held) do w = w + c end return w end return inv[k] end}))
+  return proxy
+end
+local function by(id, inv) return function(i) return i == id and inv or nil end end
+nauvis = object_("LuaPlanet", {name = "nauvis"}) vulcanus = object_("LuaPlanet", {name = "vulcanus"})
+nauvis_surface = surface
+landing = object_("LuaSurface", {name = "vulcanus", planet = vulcanus})
+created_surface = false
+vulcanus_fields = vulcanus
+game.planets = {nauvis = nauvis, vulcanus = object_("LuaPlanet", {name = "vulcanus",
+  create_surface = function() created_surface = true return landing end})}
+rocket, hold, hub_store = store(100), store(), store()
+bag = store()
+silo_surface = object_("LuaSurface", {name = "base", planet = nauvis})
+launches = {}
+silo = add("rocket-silo", "rocket-silo", 5, 5, {surface = silo_surface, rocket_silo_status = 7, rocket_parts = 0,
+  use_transitional_requests = false, get_inventory = by(7, rocket),
+  prototype = object_("LuaEntityPrototype", {rocket_parts_required = 50}),
+  launch_rocket = function(to, who) launches[#launches + 1] = {to = to, who = who} return true end})
+person = {health = 100, surface = silo_surface, name_tag = "LLM engineer", can_reach_entity = function() return true end,
+  get_main_inventory = function() return bag end}
+state.agent = add("character", "character", 4, 4, person)
+deck = object_("LuaSurface", {name = "platform-1", find_entities_filtered = function() return {} end})
+section_filters = {}
+local function sections_of() local list = {}
+  local all = object_("LuaLogisticSections", {sections = list, add_section = function()
+    local s = object_("LuaLogisticSection", {filters = {}, is_manual = true, group = "", index = 1, active = true})
+    list[1] = s return s end})
+  return function() return all end end
+pods = {}
+hatch = object_("LuaCargoHatch", {is_output_compatible = true, busy = false, reserved = false, create_cargo_pod = function()
+  local rider
+  local pod = add("cargo-pod", "cargo-pod", 0, 0, {surface = deck, get_inventory = by(10, hold),
+    set_passenger = function(e) rider = e end, get_passenger = function() return rider end, destroy = function() pods.destroyed = true end})
+  pods[#pods + 1] = pod return pod end})
+hub = add("space-platform-hub", "space-platform-hub", 0, 0, {surface = deck, get_inventory = by(8, hub_store), health = 1,
+  cargo_hatches = {hatch}, get_logistic_sections = sections_of(), request_missing_construction_materials = false,
+  get_requester_point = function() return nil end})
+ship = object_("LuaSpacePlatform", {index = 1, name = "Ship", state = 7, paused = false, hub = hub, surface = deck,
+  space_location = prototypes.space_location.nauvis, weight = 1500000, damaged_tiles = {}})
+waiting = object_("LuaSpacePlatform", {index = 2, name = "New", state = 0, paused = false,
+  space_location = prototypes.space_location.nauvis, starter_pack = {name = "space-platform-starter-pack"}})
+player_force.platforms = {[1] = ship, [2] = waiting}
+player_force.is_space_platforms_unlocked = function() return true end
+player_force.is_space_location_unlocked = function(n) return n ~= "gleba" end
+player_force.create_space_platform = function(p) created = p return waiting end"""
+
+    def space(self, operation, **params):
+        return self.call("space", operation, **params)
+
+    def silo(self, **params):
+        return self.space("launch_rocket", unit_number=self.lua.eval("silo.unit_number"), **params)
+
+    def set_up_space(self):
+        self.lua.execute(self.SPACE)
+        self.lua.execute("state.entity_refs = {[silo.unit_number] = silo, [hub.unit_number] = hub}")
+
+    def test_launch_goes_to_the_platform_hub(self):
+        self.set_up_space()
+        with self.assertRaisesRegex(Exception, "rocket is empty"):
+            self.silo(platform="Ship")
+        self.lua.execute("rocket.insert{name='iron-plate', count=50}")
+        r = self.silo(platform="Ship")
+        self.assertEqual((r["passenger"], r["cargo"][0]["count"]), (False, 50))
+        self.assertTrue(self.lua.eval("launches[1].to.station == hub and launches[1].who == nil"))
+
+    def test_launch_refusals(self):
+        self.set_up_space()
+        self.lua.execute("rocket.insert{name='iron-plate', count=101}")
+        with self.assertRaisesRegex(Exception, "overloaded"):
+            self.silo(platform="Ship")
+        with self.assertRaisesRegex(Exception, "Unknown platform"):
+            self.silo(platform="Nope")
+        self.lua.execute("ship.space_location = prototypes.space_location.vulcanus")
+        with self.assertRaisesRegex(Exception, "not in orbit here; it is at vulcanus"):
+            self.silo(platform="Ship")
+        self.lua.execute("silo.rocket_silo_status = 0")
+        with self.assertRaisesRegex(Exception, "No rocket is ready: building_rocket"):
+            self.silo(platform="Ship")
+        self.assertEqual(self.lua.eval("#launches"), 0)
+
+    def test_new_platform_needs_its_starter_pack(self):
+        self.set_up_space()
+        self.lua.execute("rocket.insert{name='iron-plate', count=1}")
+        with self.assertRaisesRegex(Exception, "starter pack"):
+            self.silo(platform="New")
+        self.lua.execute("rocket.insert{name='space-platform-starter-pack', count=1}")
+        with self.assertRaisesRegex(Exception, "no hub yet"):
+            self.silo(platform="New", board=True)
+        self.silo(platform="New")
+        self.assertTrue(self.lua.eval("launches[1].to.space_platform == waiting"))
+
+    def test_boarding_needs_empty_pockets_and_follows_the_character(self):
+        self.set_up_space()
+        self.lua.execute("bag.insert{name='iron-plate', count=1}")
+        with self.assertRaisesRegex(Exception, "inventory must be empty"):
+            self.silo(platform="Ship", board=True)
+        self.lua.execute("bag.remove{name='iron-plate', count=1}")
+        self.assertTrue(self.silo(platform="Ship", board=True)["passenger"])
+        self.assertTrue(self.lua.eval("launches[1].who == state.agent"))
+        # The engine may hand over a new character object on arrival.
+        self.lua.execute("""
+old = state.agent
+new = add("character", "character", 1, 1, {name_tag = "LLM engineer", surface = deck, health = 100, hub = hub})
+pod = add("cargo-pod", "cargo-pod", 0, 0, {surface = deck, get_passenger = function() return new end})""")
+        self.lua.execute("require('lib.space').pod_event(state, {cargo_pod = pod})")
+        self.assertTrue(self.lua.eval("state.agent == new"))
+        where = self.space("space_status", brief=True)["agent"]
+        self.assertEqual((where["inside"], where["alive"]), ("platform_hub", True))
+        with self.assertRaisesRegex(Exception, "inside a hub"):
+            self.call("agent", "move_to", x=1, y=1)
+
+    def test_drop_moves_items_from_hub_to_pod_and_gives_them_back_on_failure(self):
+        self.set_up_space()
+        self.lua.execute("hub_store.insert{name='iron-plate', count=30}")
+        with self.assertRaisesRegex(Exception, "holds only 30"):
+            self.space(
+                "drop_from_platform", platform=1, items=[{"name": "iron-plate", "count": 31}]
+            )
+        self.lua.execute("ship.space_location = prototypes.space_location.vulcanus")
+        r = self.space(
+            "drop_from_platform",
+            platform=1,
+            items=[{"name": "iron-plate", "count": 20}],
+            position={"x": 1, "y": 2},
+        )
+        self.assertEqual((r["planet"], r["dropped"][0]["count"]), ("vulcanus", 20))
+        self.assertTrue(
+            self.lua.eval("created_surface and pods[1].cargo_pod_destination.surface == landing")
+        )
+        self.assertEqual(self.lua.eval("hub_store.get_item_count('iron-plate')"), 10)
+        with self.assertRaisesRegex(Exception, "not on this platform"):
+            self.space("drop_from_platform", platform=1, agent=True)
+        # Landing refused by the engine: the pod is removed and the items return to the hub.
+        self.lua.execute(
+            "local make = hatch.create_cargo_pod hub_hatches = hub.cargo_hatches "
+            "hub_hatches[1] = object_('LuaCargoHatch', {is_output_compatible=true, busy=false, reserved=false, "
+            "create_cargo_pod = function() local p = make() local m = getmetatable(p) "
+            "m.__newindex = function() error('no landing') end return p end})"
+        )
+        with self.assertRaisesRegex(Exception, "no landing"):
+            self.space(
+                "drop_from_platform", platform=1, items=[{"name": "iron-plate", "count": 10}]
+            )
+        self.assertEqual(self.lua.eval("hub_store.get_item_count('iron-plate')"), 10)
+        self.assertTrue(self.lua.eval("pods.destroyed"))
+
+    def test_route_is_checked_and_converted(self):
+        self.set_up_space()
+        r = self.space(
+            "set_platform_route",
+            platform="Ship",
+            paused=True,
+            stops=[
+                {
+                    "location": "nauvis",
+                    "wait": [
+                        {"type": "all_requests_satisfied"},
+                        {"type": "time", "seconds": 30, "compare": "or"},
+                    ],
+                },
+                {
+                    "location": "vulcanus",
+                    "wait": [
+                        {"type": "item_count", "name": "iron-plate", "comparator": ">=", "count": 5}
+                    ],
+                },
+            ],
+        )
+        stops = r["schedule"]["stops"]
+        self.assertTrue(r["paused"])
+        self.assertEqual(stops[0]["wait"][1], {"type": "time", "compare_type": "or", "ticks": 1800})
+        self.assertEqual(stops[1]["wait"][0]["condition"]["comparator"], "≥")
+        r = self.space("set_platform_route", platform="Ship", go_to_stop=2, paused=False)
+        self.assertEqual((r["schedule"]["current"], r["paused"]), (2, False))
+        for stops, message in [
+            ([{"location": "gleba"}], "not unlocked"),
+            ([{"location": "mars"}], "Unknown planet"),
+            ([{"location": "nauvis", "wait": [{"type": "magic"}]}], "Unknown wait type"),
+            ([{"location": "nauvis", "wait": [{"type": "time"}]}], "needs seconds"),
+        ]:
+            with self.assertRaisesRegex(Exception, message):
+                self.space("set_platform_route", platform="Ship", stops=stops)
+
+    def test_cargo_requests_replace_and_clear(self):
+        self.set_up_space()
+        r = self.space(
+            "set_cargo_requests",
+            platform="Ship",
+            request_construction_materials=True,
+            requests=[{"item": "iron-plate", "min": 100, "max": 200, "import_from": "nauvis"}],
+        )
+        self.assertEqual((r["requests"][0]["item"], r["requests"][0]["min"]), ("iron-plate", 100))
+        self.assertTrue(r["request_construction_materials"])
+        r = self.space("set_cargo_requests", platform="Ship", requests=[])
+        self.assertEqual(r["requests"], {})
+        for request, message in [
+            ({"item": "nope", "min": 1}, "Unknown item"),
+            ({"item": "iron-plate"}, "whole min"),
+            ({"item": "iron-plate", "min": 5, "max": 1}, "below min"),
+            ({"item": "iron-plate", "min": 5, "import_from": "gleba"}, "not unlocked"),
+        ]:
+            with self.assertRaisesRegex(Exception, message):
+                self.space("set_cargo_requests", platform="Ship", requests=[request])
+        with self.assertRaisesRegex(Exception, "rocket silo setting"):
+            self.space("set_cargo_requests", platform="Ship", automatic_requests=True)
+
+    def test_platforms_are_created_by_name(self):
+        self.set_up_space()
+        with self.assertRaisesRegex(Exception, "exists already"):
+            self.space(
+                "create_platform",
+                name="Ship",
+                planet="nauvis",
+                starter_pack="space-platform-starter-pack",
+            )
+        self.space(
+            "create_platform",
+            name="Second",
+            planet="nauvis",
+            starter_pack="space-platform-starter-pack",
+        )
+        self.assertEqual(self.lua.eval("created.name"), "Second")
 
     def test_splitter_settings(self):
         self.lua.execute(

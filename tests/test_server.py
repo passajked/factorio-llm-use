@@ -149,6 +149,24 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 await self.call(bridge, "batch", steps=[good, bad])
             self.assertEqual(bridge.calls, [])
 
+    async def test_space_waits(self):
+        bridge = ScriptedBridge(silo_status=[{"ready": True, "status": "rocket_ready", "parts": 0}])
+        result = await self.call(bridge, "wait_for", condition="rocket_ready", unit_number=4)
+        self.assertEqual(result["reason"], "done")
+        ship = {"at": "nauvis", "state": "waiting_at_station"}
+        bridge = ScriptedBridge(space_status=[{"platforms": [ship]}])
+        wait = {"condition": "platform_at", "platform": "Ship", "timeout_seconds": 0}
+        result = await self.call(bridge, "wait_for", location="vulcanus", **wait)
+        self.assertEqual((result["reason"], result["status"]["at"]), ("timeout", "nauvis"))
+        result = await self.call(bridge, "wait_for", location="nauvis", **wait)
+        self.assertEqual(result["reason"], "done")
+        inside = {"agent": {"alive": True, "inside": "cargo_pod", "surface": "nauvis"}}
+        bridge = ScriptedBridge(space_status=[inside])
+        result = await self.call(bridge, "wait_for", condition="agent_arrived", timeout_seconds=0)
+        self.assertEqual(result["reason"], "timeout")
+        with self.assertRaises(ToolError):
+            await self.call(bridge, "wait_for", condition="platform_at", platform="Ship")
+
     async def test_incomplete_waits_are_rejected(self):
         for condition in ("construction", "items"):
             with self.assertRaises(ToolError):

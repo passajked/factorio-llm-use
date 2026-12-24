@@ -1,7 +1,7 @@
 # Thumbnail artwork
 
 Generated with the built-in imagegen tool. The original PNG is stored as
-[`thumbnail.png`](../mod/factorio_llm_use_0.1.102/thumbnail.png) and is included in the mod ZIP.
+[`thumbnail.png`](../mod/factorio_llm_use_0.1.103/thumbnail.png) and is included in the mod ZIP.
 The image is used without cropping, recoloring or other edits.
 The generated PNG is 1254 by 1254 pixels; the portal displays its own reduced preview.
 

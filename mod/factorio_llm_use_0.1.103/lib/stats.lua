@@ -73,7 +73,12 @@ end
 M.operations.power_stats = function(s, p)
   local surface, force = world.surface(s, p), own_force(s, p)
   local seen, networks, idle = {}, {}, 0
-  for _, pole in pairs(surface.find_entities_filtered{type = "electric-pole", force = force}) do
+  local sources = surface.find_entities_filtered{type = "electric-pole", force = force}
+  -- Platforms have one network for the whole surface and no poles.
+  if surface.has_global_electric_network then
+    table.insert(sources, 1, {electric_network = surface.global_electric_network})
+  end
+  for _, pole in pairs(sources) do
     local sub = pole.electric_network
     if sub and not seen[sub.id] then
       local network = sub.parent_network
@@ -134,6 +139,13 @@ M.operations.item_stock = function(s, p)
     local inventory = entity.get_inventory(defines.inventory.chest)
     local mode = entity.type == "logistic-container" and entity.prototype.logistic_mode or nil
     if inventory then add(inventory.get_contents(), entity, mode and mode ~= "requester" and mode ~= "none") end
+  end
+  for kind, id in pairs{["space-platform-hub"] = defines.inventory.hub_main,
+                        ["cargo-landing-pad"] = defines.inventory.cargo_landing_pad_main} do
+    for _, entity in pairs(surface.find_entities_filtered{area = p.area, type = kind, force = force}) do
+      local inventory = entity.get_inventory(id)
+      if inventory then add(inventory.get_contents(), entity, true) end
+    end
   end
   for _, port in pairs(surface.find_entities_filtered{area = p.area, type = "roboport", force = force}) do
     for _, id in ipairs{defines.inventory.roboport_robot, defines.inventory.roboport_material} do

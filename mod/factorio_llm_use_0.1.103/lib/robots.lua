@@ -6,6 +6,8 @@ local M = {operations = {}}
 local MAX_TARGETS = 2000
 
 function M.in_robot_range(surface, position, force)
+  -- A platform builds and removes everything itself, from its hub.
+  if surface.platform then return true end
   return #surface.find_logistic_networks_by_construction_area(position, force) > 0
 end
 
@@ -165,7 +167,25 @@ M.operations.construction_status = function(s, p)
 
   local networks, order = {}, {}
   result.outside_robot_range, result.outside_examples, result.ghosts_by_name = 0, {}, {}
+  local hub = surface.platform and surface.platform.hub
   local function need(entity, prototype, quality)
+    if hub then
+      local item = item_for(prototype)
+      local entry = networks.hub
+      if not entry then
+        entry = {hub = true, needs = {}, network = {network_id = "platform hub",
+          get_item_count = function(id) return hub.get_item_count(id) end}}
+        networks.hub = entry
+        order[#order + 1] = entry
+      end
+      if item then
+        local id = item.name .. "|" .. quality
+        local wanted = entry.needs[id] or {name = item.name, quality = quality, needed = 0}
+        wanted.needed = wanted.needed + (item.count or 1)
+        entry.needs[id] = wanted
+      end
+      return
+    end
     local covering = surface.find_logistic_networks_by_construction_area(entity.position, force)
     if #covering == 0 then
       result.outside_robot_range = result.outside_robot_range + 1

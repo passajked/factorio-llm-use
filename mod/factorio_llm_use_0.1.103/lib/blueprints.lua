@@ -337,7 +337,7 @@ local function not_placed(surface, force, record, component, ghosts)
     if #missing < 50 and not placed[key(entity.name, pos.x, pos.y)] then
       local reason, obstacle = "blocked", nil
       if surface.find_entity(entity.name, pos) then reason = "already_built"
-      elseif not force.is_chunk_visible(surface, {x = math.floor(pos.x / 32), y = math.floor(pos.y / 32)}) then
+      elseif not surface.platform and not force.is_chunk_visible(surface, {x = math.floor(pos.x / 32), y = math.floor(pos.y / 32)}) then
         reason = "not_visible_on_map"
       else obstacle = obstacle_at(surface, pos) end
       missing[#missing + 1] = {name = entity.name, position = pos, reason = reason, obstacle = obstacle}
@@ -361,7 +361,7 @@ M.operations.plan_apply = function(s, p)
       local ghosts = record.build_blueprint{
         surface = surface, force = plan.force, position = component.position,
         direction = component.direction, build_mode = build_mode,
-        skip_fog_of_war = true, raise_built = true}
+        skip_fog_of_war = surface.platform == nil, raise_built = true}
       if not ghosts or #ghosts == 0 then
         local nature = p.clear_nature and {} or nature_near(surface, component.bounds)
         error("A component created no ghosts; placement may be blocked or already built"

@@ -57,7 +57,16 @@ local function target(s, p)
   return entity, character
 end
 
+-- In a cargo pod or a platform hub the character can only wait.
+local function not_inside(s)
+  for _, holder in ipairs{"cargo_pod", "hub"} do
+    local ok, value = pcall(function() return s.agent[holder] end)
+    assert(not (ok and value), "The AI character is inside a " .. holder .. "; see space_status")
+  end
+end
+
 local function begin(s, kind, p)
+  not_inside(s)
   assert(not s.action, "Another action is running; inspect or cancel it first")
   s.next_action = (s.next_action or 0) + 1
   local action = {id = tostring(s.next_action), type = kind, status = "running",
@@ -228,7 +237,7 @@ M.operations.configure_entity = function(s, p)
   local e = world.locate(s, p)
   assert(e.force == a.force, "Cannot configure another force's entity")
   local chunk = {x = math.floor(e.position.x / 32), y = math.floor(e.position.y / 32)}
-  assert(a.force.is_chunk_charted(e.surface, chunk), "Target is not on the map yet")
+  assert(e.surface.platform or a.force.is_chunk_charted(e.surface, chunk), "Target is not on the map yet")
 
   -- Validate everything first, so a bad argument changes nothing.
   local chest, filters

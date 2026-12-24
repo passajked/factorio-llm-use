@@ -196,7 +196,7 @@ wheels = [
 
 [[package]]
 name = "factorio-llm-use"
-version = "0.1.102"
+version = "0.1.103"
 source = { editable = "." }
 dependencies = [
     { name = "mcp" },
