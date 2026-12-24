@@ -104,6 +104,51 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual((result["reason"], result["status"]["count"]), ("timeout", 3))
 
+    async def test_batch_repeats_a_step_and_keeps_tool_defaults(self):
+        bridge = ScriptedBridge(batch=[{"succeeded": 3}])
+        await self.call(
+            bridge,
+            "batch",
+            steps=[
+                {
+                    "tool": "configure_entity",
+                    "args": {"slot_limit": 2},
+                    "each": [{"unit_number": 11}, {"unit_number": 12, "slot_limit": 4}],
+                },
+                {
+                    "tool": "transfer_items",
+                    "args": {
+                        "item": "coal",
+                        "count": 5,
+                        "unit_number": 3,
+                        "direction": "to_entity",
+                    },
+                },
+            ],
+        )
+        self.assertEqual(len(bridge.calls), 1)
+        steps = bridge.calls[0][1]["steps"]
+        self.assertEqual([s["params"].get("slot_limit") for s in steps], [2, 4, None])
+        self.assertEqual(steps[1]["params"]["unit_number"], 12)
+        self.assertEqual(steps[2]["params"]["quality"], "normal")
+
+    async def test_batch_with_any_bad_step_runs_nothing(self):
+        good = {"tool": "configure_entity", "args": {"unit_number": 1, "slot_limit": 2}}
+        for bad, message in [
+            ({"tool": "configure_entity", "args": {"slot_limt": 2}}, "step 2: slot_limt"),
+            ({"tool": "place_entity", "args": {"item": "pipe"}}, "step 2: position"),
+            ({"tool": "execute_lua", "args": {"code": "x"}}, "tool must be one of"),
+            ({"tool": "batch", "args": {"steps": []}}, "tool must be one of"),
+            ({"tool": "configure_entity", "arg": {}}, "unknown key"),
+            ({"tool": "configure_entity", "each": []}, "at least one entry"),
+            ({"tool": "configure_entity", "each": [5]}, "must be objects"),
+            ({"tool": "configure_entity", "each": [{"unit_number": 1}] * 200}, "1 to 200"),
+        ]:
+            bridge = ScriptedBridge(batch=[{}])
+            with self.assertRaisesRegex(ToolError, message):
+                await self.call(bridge, "batch", steps=[good, bad])
+            self.assertEqual(bridge.calls, [])
+
     async def test_incomplete_waits_are_rejected(self):
         for condition in ("construction", "items"):
             with self.assertRaises(ToolError):

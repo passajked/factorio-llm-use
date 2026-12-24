@@ -46,7 +46,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.101"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.102"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -337,6 +337,28 @@ rcon.print(helpers.table_to_json({{count=n}}))""")
         print(f"INFO {summary['entities']} entities summarised in {size} characters", flush=True)
         check("reports run on the whole factory")
 
+    def batching():
+        steps = [
+            {
+                "tool": "configure_entity",
+                "args": {"slot_limit": 5},
+                "each": [{"unit_number": ids["chest"]}, {"unit_number": ids["inserter"]}],
+            },
+            {
+                "tool": "configure_entity",
+                "args": {"unit_number": ids["inserter"], "filters": ["coal"]},
+            },
+        ]
+        done = mcp.tool("batch", steps=steps, verbose=True)
+        # An inserter has no slot limit: that step alone must fail.
+        assert done["succeeded"] == 2 and [f["step"] for f in done["failed"]] == [2], done
+        read = lua(f"""local s=game.surfaces['{name}']
+local c=s.find_entity('steel-chest',{{20.5,20.5}}).get_inventory(defines.inventory.chest)
+local i=s.find_entity('inserter',{{22.5,20.5}})
+rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}))""")
+        assert read == {"bar": 6, "filter": "coal"}, read
+        check("batch applies good steps and reports the bad one")
+
     # Run every part, so one engine run shows all problems instead of only the first.
     problems = []
     for part in (
@@ -354,6 +376,7 @@ rcon.print(helpers.table_to_json({{count=n}}))""")
         rates,
         power,
         stock,
+        batching,
         real_base,
     ):
         try:
@@ -372,7 +395,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.101", root / "mods/factorio_llm_use_0.1.101"
+        PROJECT / "mod/factorio_llm_use_0.1.102", root / "mods/factorio_llm_use_0.1.102"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

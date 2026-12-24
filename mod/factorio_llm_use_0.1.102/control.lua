@@ -14,9 +14,35 @@ for _, group in ipairs({agent.operations, world.operations, blueprints.operation
                          robots.operations, stats.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
+-- Several quick operations in one request, in order and in one game tick. Each keeps its own
+-- checks. A failed step changes nothing itself and does not undo the steps before it.
+local BATCHABLE = {configure_entity = true, transfer_items = true, place_entity = true,
+                   robot_deconstruct = true, robot_upgrade = true}
+local MAX_STEPS = 200
+operations.batch = function(s, p)
+  assert(type(p.steps) == "table" and #p.steps > 0, "steps are required")
+  assert(#p.steps <= MAX_STEPS, "At most " .. MAX_STEPS .. " steps in one batch")
+  for i, step in ipairs(p.steps) do
+    assert(BATCHABLE[step.operation], "Step " .. i .. " cannot be batched: " .. tostring(step.operation))
+  end
+  local result = {steps = #p.steps, succeeded = 0, failed = {}, results = {}}
+  for i, step in ipairs(p.steps) do
+    local ok, value = pcall(operations[step.operation], s, step.params or {})
+    if ok then
+      result.succeeded = result.succeeded + 1
+      if step.operation ~= "configure_entity" or p.verbose then
+        result.results[#result.results + 1] = {step = i, result = value}
+      end
+    else
+      result.failed[#result.failed + 1] = {step = i, error = tostring(value)}
+      if p.stop_on_error then result.not_run = #p.steps - i break end
+    end
+  end
+  return result
+end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.101", factorio_version = script.active_mods.base,
+  return {version = "0.1.102", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()

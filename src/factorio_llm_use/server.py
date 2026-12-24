@@ -3,20 +3,74 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_type_hints
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import BaseModel, ConfigDict, ValidationError, create_model
 
 from .bridge import Bridge, BridgeError
 
 MAX_WAIT_SECONDS = 600
+MAX_BATCH_STEPS = 200
+
+
+def arguments_model(tool: Callable[..., Any]) -> type[BaseModel]:
+    """A tool's own signature as a strict model: a misspelled argument is an error."""
+    hints = get_type_hints(tool)
+    fields: dict[str, Any] = {
+        name: (hints[name], ... if value.default is inspect.Parameter.empty else value.default)
+        for name, value in inspect.signature(tool).parameters.items()
+    }
+    return create_model(tool.__name__, __config__=ConfigDict(extra="forbid"), **fields)
+
+
+def expand_steps(
+    steps: list[dict[str, Any]], models: dict[str, type[BaseModel]]
+) -> list[dict[str, Any]]:
+    """Check every step before any runs, and turn "each" into one step per entry."""
+    expanded, problems = [], []
+    for number, step in enumerate(steps, 1):
+        unknown = set(step) - {"tool", "args", "each"}
+        model = models.get(str(step.get("tool")))
+        if unknown or model is None:
+            problems.append(
+                f"step {number}: unknown key {sorted(unknown)}"
+                if unknown
+                else f"step {number}: tool must be one of {', '.join(models)}"
+            )
+            continue
+        each = step.get("each", [{}])
+        if not isinstance(each, list) or not each:
+            problems.append(f"step {number}: each must be a list with at least one entry")
+            continue
+        for index, extra in enumerate(each, 1):
+            where = f"step {number}" + (f", each {index}" if "each" in step else "")
+            try:
+                values = model.model_validate({**(step.get("args") or {}), **extra})
+            except (ValidationError, TypeError) as exc:
+                detail = (
+                    "; ".join(
+                        f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()[:3]
+                    )
+                    if isinstance(exc, ValidationError)
+                    else "args and each entries must be objects"
+                )
+                problems.append(f"{where}: {detail}")
+                continue
+            expanded.append({"operation": step["tool"], "params": values.model_dump()})
+    if problems:
+        raise ToolError("Nothing was run. " + " | ".join(problems[:10]))
+    if not 0 < len(expanded) <= MAX_BATCH_STEPS:
+        raise ToolError(f"Nothing was run. A batch holds 1 to {MAX_BATCH_STEPS} steps")
+    return expanded
 
 
 async def poll(
@@ -469,6 +523,37 @@ def create_server(bridge: Bridge) -> MCPServer:
         are kept by the game. Compare item_in_network with marked before waiting.
         """
         return await invoke("robot_upgrade", locals_to_params(locals()))
+
+    batchable = {
+        tool.__name__: arguments_model(tool)
+        for tool in (
+            configure_entity,
+            transfer_items,
+            place_entity,
+            robot_deconstruct,
+            robot_upgrade,
+        )
+    }
+
+    @server.tool()
+    async def batch(
+        steps: list[dict[str, Any]], stop_on_error: bool = False, verbose: bool = False
+    ) -> str:
+        """Run many quick changes in one call. Use this whenever there are two or more.
+
+        Each step is {"tool": ..., "args": {...}}, with the same args as that tool. Tools:
+        configure_entity, transfer_items, place_entity, robot_deconstruct, robot_upgrade.
+        Add "each": [{...}, ...] to repeat a step with a few args changed, for example
+        {"tool": "configure_entity", "args": {"slot_limit": 2},
+         "each": [{"unit_number": 11}, {"unit_number": 12}]}.
+        All arguments are checked first; if any is wrong, nothing runs. Steps then run in order,
+        at most 200 counting every "each" entry. A step the game refuses is listed in failed and
+        the rest still run, unless stop_on_error. Finished steps are not undone. Step numbers in
+        the answer count "each" entries one by one. verbose also returns the settings read back.
+        transfer_items and place_entity still need the character within reach, so walk first.
+        """
+        params = {"steps": expand_steps(steps, batchable), "stop_on_error": stop_on_error}
+        return await invoke("batch", {**params, "verbose": verbose})
 
     @server.tool()
     async def construction_status(

@@ -222,6 +222,41 @@ class ModLuaTests(unittest.TestCase):
             self.call("robots", "robot_deconstruct", unit_numbers=[number])["marked"], 1
         )
 
+    def test_batch_reports_each_failure_and_carries_on(self):
+        self.lua.execute("""
+script = {on_init = function() end, on_configuration_changed = function() end,
+  on_event = function() end, active_mods = {base = "2.1.28"}}
+defines.events = {on_tick = 1, on_script_path_request_finished = 2}
+commands = {add_command = function() end}
+remote = {add_interface = function(_, api) invoke_ = api.invoke end}
+storage = {llm = state}
+add('inserter','inserter',50,0,filtered(5)) add('inserter','inserter',52,0,filtered(5))""")
+        self.lua.execute((MOD / "control.lua").read_text(encoding="utf-8"))
+
+        def step(x, item):
+            return {
+                "operation": "configure_entity",
+                "params": {"position": {"x": x, "y": 0}, "filters": [item]},
+            }
+
+        def batch(*steps, **options):
+            invoke = self.lua.eval("function(p) return invoke_('batch', p) end")
+            return plain(invoke(self.table({"steps": list(steps), **options})))
+
+        order = {"operation": "robot_deconstruct", "params": {"positions": [{"x": 52, "y": 0}]}}
+        r = batch(step(50, "iron-plate"), step(50, "nope"), step(99, "iron-plate"), order)
+        self.assertEqual((r["steps"], r["succeeded"]), (4, 2))
+        self.assertEqual([f["step"] for f in r["failed"]], [2, 3])
+        self.assertIn("Unknown filter item", r["failed"][0]["error"])
+        self.assertEqual([x["step"] for x in r["results"]], [4])
+        self.assertEqual(r["results"][0]["result"]["marked"], 1)
+        r = batch(step(50, "nope"), step(50, "iron-plate"), stop_on_error=True)
+        self.assertEqual((r["succeeded"], r["not_run"]), (0, 1))
+        r = batch(step(50, "iron-plate"), verbose=True)
+        self.assertEqual(r["results"][0]["result"]["settings"]["filters"][0]["name"], "iron-plate")
+        with self.assertRaisesRegex(Exception, "cannot be batched"):
+            batch({"operation": "batch", "params": {}})
+
     def test_splitter_settings(self):
         self.lua.execute(
             "add('splitter','splitter',50,0,{splitter_input_priority='none',splitter_output_priority='none'})"
