@@ -50,7 +50,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.111"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.112"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -895,7 +895,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.111", root / "mods/factorio_llm_use_0.1.111"
+        PROJECT / "mod/factorio_llm_use_0.1.112", root / "mods/factorio_llm_use_0.1.112"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
@@ -992,6 +992,25 @@ def run(args):
             time.sleep(0.1)
         raise TimeoutError("AI action")
 
+    def reload():
+        """Save, stop and start the engine. The character may be a later one than at the start."""
+        nonlocal process
+        before = mcp.tool("get_agent_status")
+        bridge.command("/server-save llm-use-verified")
+        saved = root / "data/saves/llm-use-verified.zip"
+        deadline = time.monotonic() + 60
+        while not saved.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        time.sleep(0.3)
+        process.terminate()
+        process.wait(timeout=10)
+        process = start(saved)
+        after = mcp.tool("get_agent_status")
+        same = all(after[key] == before[key] for key in ("unit_number", "surface", "inventory"))
+        if not same:
+            print("INFO reload:", json.dumps([before, after]), flush=True)
+        check("AI identity and inventory survive engine save/load", same)
+
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
@@ -1018,7 +1037,6 @@ rcon.print(helpers.table_to_json({ready=true}))""")
             report["passed"] = True
             return
         status = mcp.tool("get_agent_status")
-        agent_id = status["unit_number"]
         check("independent AI character with a readable inventory", not status["inventory"])
         world = mcp.tool("get_world")
         check("world and sandbox enumeration", len(world["surfaces"]) >= 1)
@@ -1118,6 +1136,7 @@ and a.force.is_chunk_charted(a.surface,{-1,-1})}))""")["yes"]
         check("generic inventory transfer persists twelve real items", actual["count"] == 12)
         if not mapped:
             check_robots(mcp, lua, check, mapped=False)
+            reload()
             report["skipped"] = "remote settings, plans and sites: no player ever joined this map"
             print("SKIP " + report["skipped"], flush=True)
             report["passed"] = True
@@ -1286,22 +1305,7 @@ rcon.print(helpers.table_to_json({id=l.train.id,unit_number=l.unit_number}))""")
         )
         check("native blueprint rail placement creates actual rail ghosts", actual["rails"] >= 10)
         check_robots(mcp, lua, check)
-        frozen_status = mcp.tool("get_agent_status")
-        bridge.command("/server-save llm-use-verified")
-        saved = root / "data/saves/llm-use-verified.zip"
-        deadline = time.monotonic() + 60
-        while not saved.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        time.sleep(0.3)
-        process.terminate()
-        process.wait(timeout=10)
-        process = start(saved)
-        restored = mcp.tool("get_agent_status")
-        check(
-            "AI identity and inventory survive engine save/load",
-            restored["unit_number"] == agent_id
-            and restored["inventory"] == frozen_status["inventory"],
-        )
+        reload()
         check(
             "plan state survives engine save/load",
             mcp.tool("inspect_plan", plan_id=plan["id"])["status"] == "applied",

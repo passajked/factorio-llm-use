@@ -49,7 +49,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.111", factorio_version = script.active_mods.base,
+  return {version = "0.1.112", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()

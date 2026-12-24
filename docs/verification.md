@@ -109,6 +109,9 @@ a map that a player has seen, so the engine check for it runs only with a real s
 The research queue (0.1.111) was changed in the headless engine: a technology was put first while the
 one before it kept its progress, one was taken out, and refusals named the real reason.
 
+Since 0.1.112 the save and reload check also runs on GitHub. It had compared the character with one
+that an earlier check had killed, which only showed on a real save.
+
 ## On GitHub
 
 `.github/workflows/check.yml` runs the Python and Lua tests on Linux and Windows.

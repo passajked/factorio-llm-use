@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.112
+Date: 2026-12-24
+  Bugfixes:
+    - The engine test compares the character after a reload with the one before it, not with one that died.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.111
 Date: 2026-12-24
   Features:
