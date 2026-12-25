@@ -298,6 +298,9 @@ def create_server(bridge: Bridge) -> MCPServer:
     ) -> str:
         """Walk with the engine pathfinder. Returns an action ID; never teleports.
 
+        From between buildings it first squeezes out to open ground within 6 tiles. "No path" means
+        it is really closed in or the goal is; "Stuck at" names where walking got nowhere.
+
         Set wait_seconds to get the outcome in this same call instead of polling.
         """
         params = locals_to_params(locals())

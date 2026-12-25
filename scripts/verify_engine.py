@@ -51,7 +51,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.113"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.114"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -545,6 +545,83 @@ rcon.print('{{}}')""")
         assert "body" not in status["last_death"], status
         check("it gets everything back from its body")
 
+    def tight_spots():
+        """The character got wedged beside a machine once, and every walk said "No path"."""
+        lua("""local a=remote.call('factorio_llm_use','get_agent')
+home={position=a.position,surface=a.surface}
+local s=game.create_surface('llm-use-gap',{width=96,height=96})
+s.request_to_generate_chunks({0,0},1) s.force_generate_chunk_requests()
+for _,e in pairs(s.find_entities()) do e.destroy() end
+local t={} for x=-32,31 do for y=-32,31 do t[#t+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(t)
+local function make(n,x,y,d) return assert(s.create_entity{name=n,position={x,y},direction=d,force=a.force},n) end
+make('assembling-machine-2',-1.5,1.5) make('medium-electric-pole',0.5,0.5)
+make('inserter',0.5,1.5,4) make('passive-provider-chest',1.5,1.5)
+make('requester-chest',-4.5,1.5) make('inserter',-3.5,1.5,4)
+for x=-1,1 do for y=-1,1 do if x~=0 or y~=0 then
+make('assembling-machine-2',-18.5+3*x,-18.5+3*y) end end end
+for x=16,20 do for y=16,20 do if x==16 or x==20 or y==16 or y==20 then
+make('stone-wall',x+0.5,y+0.5) end end end
+rcon.print('{}')""")
+
+        def stand(x, y):
+            return lua(f"""local a=remote.call('factorio_llm_use','get_agent')
+assert(a.teleport({{{x},{y}}},game.surfaces['llm-use-gap'])) rcon.print(helpers.table_to_json(a.position))""")
+
+        def walk(x, y):
+            done = mcp.tool("move_to", x=x, y=y, timeout=30, wait_seconds=30)
+            return done["status"], mcp.tool("get_agent_status")["position"]
+
+        try:
+            stand(-0.04, 0.36)
+            status, at = walk(9, -7)
+            check("it walks out from between a machine and a pole", status["status"] == "succeeded")
+            # Machines all round leave gaps of 0.6 tiles: enough for a character, but the engine's
+            # own search refuses them.
+            for start in ((-18.5, -18.5), (-17.4, -17.6), (-19.7, -18.0), (-20.0, -21.5)):
+                stand(*start)
+                status, at = walk(9, -7)
+                print("INFO between machines:", start, status, at, flush=True)
+                assert status["status"] == "succeeded", (start, status, at)
+            check("it squeezes out from between machines")
+            # A machine with a pipe beside it leaves half a tile.
+            lua("""local a=remote.call('factorio_llm_use','get_agent')
+local s=game.surfaces['llm-use-gap'] for y=-20,-16 do
+s.create_entity{name='pipe',position={-23.5,y+0.5},force=a.force}
+end
+rcon.print('{}')""")
+            stand(-23.0, -18.5)
+            status, at = walk(9, -7)
+            print("INFO beside a pipe:", status, at, flush=True)
+            check("it walks out from between a machine and a pipe", status["status"] == "succeeded")
+            lua("""local a=remote.call('factorio_llm_use','get_agent')
+local s=game.surfaces['llm-use-gap']
+for _,e in pairs(s.find_entities_filtered{name='pipe'}) do e.destroy() end for x=-24,-13 do for y=-24,-13 do
+if x==-24 or x==-13 or y==-24 or y==-13 then
+s.create_entity{name='stone-wall',position={x+0.5,y+0.5},force=a.force} end end end
+rcon.print('{}')""")
+            stand(-18.5, -18.5)
+            status, at = walk(9, -7)
+            print("INFO walled in:", status, at, flush=True)
+            check(
+                "a character that is walled in says so and stays",
+                "No path" in status["detail"] and abs(at["x"] + 18.5) < 0.1,
+            )
+            stand(0.5, -5.5)
+            status, at = walk(18.5, 18.5)
+            print("INFO closed in:", status, at, flush=True)
+            check(
+                "a walled-in goal still fails at once",
+                status["status"] == "failed" and "No path" in status["detail"],
+            )
+            check(
+                "and the character stays where it is",
+                abs(at["x"] - 0.5) < 0.1 and abs(at["y"] + 5.5) < 0.1,
+            )
+        finally:
+            lua("""local a=remote.call('factorio_llm_use','get_agent')
+a.teleport(home.position,home.surface) rcon.print('{}')""")
+
     def pole_row():
         """Three poles as blueprint text without wires, as a model writes it."""
         entities = [
@@ -872,6 +949,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         mines,
         belts,
         deliveries,
+        tight_spots,
         respawn,
         research_queue,
         patches,
@@ -896,7 +974,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.113", root / "mods/factorio_llm_use_0.1.113"
+        PROJECT / "mod/factorio_llm_use_0.1.114", root / "mods/factorio_llm_use_0.1.114"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

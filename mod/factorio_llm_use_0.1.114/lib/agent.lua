@@ -131,6 +131,90 @@ M.operations.agent_status = function(s)
           last_death = last_death(s)}
 end
 
+local function search(s, action, start)
+  local a = s.agent
+  action.path_request = a.surface.request_path{
+    bounding_box = a.prototype.collision_box, collision_mask = a.prototype.collision_mask,
+    start = start or a.position, goal = action.goal, force = a.force, radius = action.within,
+    entity_to_ignore = a, pathfind_flags = {prefer_straight_paths = true}
+  }
+end
+
+-- The engine's search refuses gaps narrower than a tile, at every resolution, although a character
+-- fits between two machines. So a character that stands between buildings gets no path at all.
+-- This finds its way over a fine grid to open ground nearby, where the engine's search works.
+local STEP, REACH = 20, 6 -- cells in a tile, tiles in every direction
+local function ways_out(a)
+  local size, blocked = REACH * STEP, {}
+  local wide = 2 * size + 1
+  local ox, oy = math.floor(a.position.x * STEP + 0.5), math.floor(a.position.y * STEP + 0.5)
+  -- A little room to spare: a line of walls or pipes leaves a hair more than the character needs.
+  local half = a.prototype.collision_box.right_bottom.x + 0.02
+  local area = {{a.position.x - REACH - 1, a.position.y - REACH - 1},
+                {a.position.x + REACH + 1, a.position.y + REACH + 1}}
+  local function key(x, y) return (x + size) * wide + y + size end
+  local function block(x1, y1, x2, y2)
+    for x = math.max(-size, math.ceil((x1 - half) * STEP) - ox), math.min(size, math.floor((x2 + half) * STEP) - ox) do
+      for y = math.max(-size, math.ceil((y1 - half) * STEP) - oy), math.min(size, math.floor((y2 + half) * STEP) - oy) do
+        blocked[key(x, y)] = true
+      end
+    end
+  end
+  for _, e in pairs(a.surface.find_entities_filtered{area = area, collision_mask = "player"}) do
+    if e ~= a then
+      local box = e.bounding_box
+      block(box.left_top.x, box.left_top.y, box.right_bottom.x, box.right_bottom.y)
+    end
+  end
+  for _, tile in pairs(a.surface.find_tiles_filtered{area = area, collision_mask = "player"}) do
+    block(tile.position.x, tile.position.y, tile.position.x + 1, tile.position.y + 1)
+  end
+
+  -- Pressed against a building it stands inside that margin: let it step away.
+  for x = -3, 3 do for y = -3, 3 do blocked[key(x, y)] = nil end end
+
+  -- Open ground: a tile's centre with half a tile free around the character, and no belt under it.
+  local function open(x, y)
+    local around = {{x - half - 0.5, y - half - 0.5}, {x + half + 0.5, y + half + 0.5}}
+    return a.surface.count_entities_filtered{area = around, collision_mask = "player", limit = 1} == 0
+      and a.surface.count_tiles_filtered{area = around, collision_mask = "player", limit = 1} == 0
+      and a.surface.count_entities_filtered{area = around, limit = 1,
+        type = {"transport-belt", "underground-belt", "splitter"}} == 0
+  end
+  local start = key(0, 0)
+  local from, queue, head, ways, centre = {[start] = start}, {start}, 1, {}, STEP / 2
+  while queue[head] and #ways < 6 do
+    local id = queue[head]
+    head = head + 1
+    local x, y = math.floor(id / wide) - size, id % wide - size
+    if (ox + x) % STEP == centre and (oy + y) % STEP == centre then
+      local spot, far = {x = (ox + x) / STEP, y = (oy + y) / STEP}, true
+      for _, way in pairs(ways) do far = far and distance(way.spot, spot) >= 3 end
+      if far and open(spot.x, spot.y) then
+        local points, at, last = {}, id, nil
+        while at ~= start do -- keep only the corners
+          local step = from[at] - at
+          if step ~= last then
+            table.insert(points, 1, {fine = true, position = {x = (ox + math.floor(at / wide) - size) / STEP,
+                                                              y = (oy + at % wide - size) / STEP}})
+          end
+          at, last = from[at], step
+        end
+        ways[#ways + 1] = {spot = spot, points = points}
+      end
+    end
+    for _, d in ipairs{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} do
+      local nx, ny = x + d[1], y + d[2]
+      local to = key(nx, ny)
+      if math.abs(nx) <= size and math.abs(ny) <= size and not blocked[to] and not from[to] then
+        from[to] = id
+        queue[#queue + 1] = to
+      end
+    end
+  end
+  return ways
+end
+
 M.operations.move_to = function(s, p)
   local a = alive(s)
   assert(not p.surface or p.surface == a.surface.name, "Movement cannot teleport between surfaces")
@@ -138,11 +222,7 @@ M.operations.move_to = function(s, p)
   local action = begin(s, "move", p)
   action.goal, action.within = {x = p.x, y = p.y}, p.within or 0.5
   assert(action.within > 0, "within must be positive")
-  action.path_request = a.surface.request_path{
-    bounding_box = a.prototype.collision_box, collision_mask = a.prototype.collision_mask,
-    start = a.position, goal = action.goal, force = a.force, radius = action.within,
-    entity_to_ignore = a, pathfind_flags = {prefer_straight_paths = true}
-  }
+  search(s, action)
   return {action_id = action.id, status = action.status}
 end
 
@@ -150,8 +230,37 @@ function M.path_finished(s, e)
   local action = s.action
   if not action or action.type ~= "move" or e.id ~= action.path_request then return end
   if e.path and #e.path > 0 then
-    action.path, action.path_index = e.path, 1
-  else stop(s, "failed", e.try_again_later and "Pathfinder is busy" or "No path") end
+    local path, way = {}, action.ways and action.ways[action.way]
+    for _, point in ipairs(way and way.points or {}) do path[#path + 1] = point end
+    for _, point in ipairs(e.path) do path[#path + 1] = {position = point.position} end
+    action.path, action.path_index = path, 1
+    action.anchor, action.anchor_tick = s.agent.position, game.tick
+    return
+  end
+  if e.try_again_later then stop(s, "failed", "Pathfinder is busy") return end
+  if not action.ways then action.ways, action.way = ways_out(s.agent), 0 end
+  action.way = action.way + 1
+  local way = action.ways[action.way]
+  if way then search(s, action, way.spot) else stop(s, "failed", "No path") end
+end
+
+-- Walking that gets nowhere: search again twice, then say so instead of pushing until time is up.
+local function stalled(s, action, a)
+  -- A walk that was saved by an older version has no anchor yet.
+  if not action.anchor or distance(a.position, action.anchor) > 0.4 then
+    action.anchor, action.anchor_tick = a.position, game.tick
+    return false
+  end
+  if game.tick - action.anchor_tick < 120 then return false end
+  action.stalls = (action.stalls or 0) + 1
+  if action.stalls > 2 then
+    stop(s, "failed", string.format("Stuck at %.1f, %.1f", a.position.x, a.position.y))
+  else
+    a.walking_state = {walking = false, direction = defines.direction.north}
+    action.path, action.ways = nil, nil
+    search(s, action)
+  end
+  return true
 end
 
 M.operations.mine_entity = function(s, p)
@@ -379,9 +488,9 @@ function M.tick(s)
   end
   if action.type == "move" then
     if distance(a.position, action.goal) <= action.within then stop(s, "succeeded") return end
-    if not action.path then return end
+    if not action.path or stalled(s, action, a) then return end
     local waypoint = action.path[action.path_index]
-    if waypoint and distance(a.position, waypoint.position) < 0.4 then
+    if waypoint and distance(a.position, waypoint.position) < (waypoint.fine and 0.15 or 0.4) then
       action.path_index = action.path_index + 1
       waypoint = action.path[action.path_index]
     end

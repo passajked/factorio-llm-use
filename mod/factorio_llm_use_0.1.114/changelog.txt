@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.114
+Date: 2026-12-25
+  Bugfixes:
+    - The AI character finds its way out from between machines, poles and pipes. The game's own search refuses gaps narrower than a tile, so every walk from there failed with "No path".
+    - A walk that gets nowhere searches again, and then says where it is stuck instead of pushing until the time is up.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.113
 Date: 2026-12-24
   Features:
