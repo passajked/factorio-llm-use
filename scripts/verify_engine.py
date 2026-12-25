@@ -51,7 +51,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.114"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.115"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -740,6 +740,39 @@ rcon.print(helpers.table_to_json({blocked=blocked}))""")
         refused("queue is full", start=names[7])
         check("refused research comes with the reason")
 
+    def map_markers():
+        """Place, replace and remove markers beside one that belongs to a player."""
+        lua("""local f,s=game.forces.player,game.surfaces.nauvis
+assert(f.add_chart_tag(s,{position={5,5},text='mine'})) rcon.print('{}')""")
+        count = """rcon.print(helpers.table_to_json({
+n=#game.forces.player.find_chart_tags(game.surfaces.nauvis)}))"""
+        before = lua(count)["n"]
+        place = [
+            {"name": "nest-1", "position": {"x": 9, "y": 9}, "text": "Nest 1", "icon": "signal-1"},
+            {"name": "nest-2", "position": {"x": 20, "y": 9}, "icon": "biter-spawner"},
+            {"name": "stop", "position": {"x": 30, "y": 9}, "text": "Stop", "icon": "tank"},
+            {"name": "far", "position": {"x": 90000, "y": 0}, "text": "Too far"},
+        ]
+        made = mcp.tool("map_markers", place=place, surface="nauvis")
+        print("INFO markers:", json.dumps(made), flush=True)
+        icons = {m["name"]: m.get("icon") for m in made["markers"]}
+        assert icons["nest-1"] == "signal-1" and icons["nest-2"] == "biter-spawner", made
+        assert icons["stop"] == "tank" and made["placed"] == len(icons), made
+        assert lua(count)["n"] == before + len(icons), made
+        check("markers stand on the map")
+        # Without a player nothing counts as explored, and then the game accepts any place.
+        if mapped:
+            assert [f["name"] for f in made["failed"]] == ["far"], made
+            check("unexplored land is refused with the reason")
+        mcp.tool("map_markers", remove=["far"])
+        again = {"name": "nest-1", "position": {"x": 12, "y": 9}, "text": "Cleared"}
+        made = mcp.tool("map_markers", place=[again], remove=["nest-2"], surface="nauvis")
+        assert made["removed"] == ["nest-2"] and len(made["markers"]) == 2, made
+        assert made["markers"][0]["text"] == "Cleared" and lua(count)["n"] == before + 2, made
+        made = mcp.tool("map_markers", remove_all=True)
+        assert len(made["removed"]) == 2 and lua(count)["n"] == before, made
+        check("markers are replaced and removed, and the player's own one stays")
+
     def patches():
         found = mcp.tool("find_patches", resource="iron-ore", near={"x": -45, "y": 42}, **where)
         assert found["patches"][0]["tiles"] == 40, found
@@ -952,6 +985,7 @@ rcon.print(helpers.table_to_json({{bar=c.get_bar(),filter=i.get_filter(1).name}}
         tight_spots,
         respawn,
         research_queue,
+        map_markers,
         patches,
         real_base,
     )
@@ -974,7 +1008,7 @@ def run(args):
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
     shutil.copytree(
-        PROJECT / "mod/factorio_llm_use_0.1.114", root / "mods/factorio_llm_use_0.1.114"
+        PROJECT / "mod/factorio_llm_use_0.1.115", root / "mods/factorio_llm_use_0.1.115"
     )
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]

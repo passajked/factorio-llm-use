@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.115
+Date: 2026-12-25
+  Features:
+    - A tool places markers on the map with a text and an icon, lists them and removes them. It never touches markers that a player placed.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.114
 Date: 2026-12-25
   Bugfixes:

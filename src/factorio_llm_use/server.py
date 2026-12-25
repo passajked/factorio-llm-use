@@ -496,6 +496,26 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("research", locals_to_params(locals()))
 
     @server.tool()
+    async def map_markers(
+        place: list[dict[str, Any]] | None = None,
+        remove: list[str] | None = None,
+        remove_all: bool = False,
+        surface: str | None = None,
+        force: str = "player",
+    ) -> str:
+        """Put markers on the map for the player, list them, or take them away.
+
+        Without arguments: all markers placed with this tool. Markers of the player are neither
+        shown nor changed. place: up to 100 of {"name":"nest-1","position":{"x":809,"y":682},
+        "text":"Nest 1: 13 spawners","icon":"signal-1"}. name is yours, to replace or remove the
+        marker later: a second one with the same name replaces the first. icon is the name of an
+        item, entity, fluid or signal, such as biter-spawner, tank or signal-1; text or icon is
+        required. Only explored land can hold a marker: failed lists the others with the reason.
+        remove takes names, remove_all takes away all of ours.
+        """
+        return await invoke("map_markers", locals_to_params(locals()))
+
+    @server.tool()
     async def trains(
         train_id: int | None = None,
         surface: str | None = None,

@@ -185,6 +185,7 @@ class ModLuaTests(unittest.TestCase):
             "research",
             "railkit",
             "trains",
+            "markers",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -1002,6 +1003,37 @@ game.train_manager = object_("LuaTrainManager", {get_trains = function(f) return
                 position={"x": 2, "y": 2},
                 station_priority=300,
             )
+
+    def test_markers_replace_and_remove_only_their_own(self):
+        self.lua.execute("""tags = {} prototypes.virtual_signal = {["signal-1"] = {}}
+player_force.is_chunk_charted = function(_, c) return c.x < 10 end
+player_force.add_chart_tag = function(surface, spec)
+  if spec.position.x >= 320 then return nil end
+  local tag tag = object_("LuaCustomChartTag", {text = spec.text, icon = spec.icon, position = spec.position,
+    surface = surface, destroy = function() tags[tag].valid = false end})
+  tags[tag] = {valid = true} getmetatable(tag).__index = (function(get) return function(t, k)
+    if k == "valid" then return tags[t].valid end return get(t, k) end end)(getmetatable(tag).__index)
+  return tag end""")
+        at = {"x": 40, "y": -8}
+        place = [
+            {"name": "a", "position": at, "text": "first", "icon": "signal-1"},
+            {"name": "far", "position": {"x": 900, "y": 0}, "text": "x"},
+            {"name": "odd", "position": at, "icon": "nothing-like-this"},
+            {"name": "empty", "position": at},
+        ]
+        r = self.call("markers", "map_markers", place=place)
+        self.assertEqual(
+            (r["placed"], [f["name"] for f in r["failed"]]), (1, ["far", "odd", "empty"])
+        )
+        self.assertIn("not explored", r["failed"][0]["error"])
+        self.assertEqual(r["markers"][0]["icon"], "signal-1")
+        r = self.call(
+            "markers", "map_markers", place=[{"name": "a", "position": at, "text": "new"}]
+        )
+        self.assertEqual([m["text"] for m in r["markers"]], ["new"])
+        r = self.call("markers", "map_markers", remove=["a", "b"])
+        self.assertEqual((r["removed"], r["failed"][0]["name"]), (["a"], "b"))
+        self.assertFalse(r["markers"])
 
     RESEARCH = """
 defines.inventory.lab_input = 1 helpers = {table_to_json = function() return "do it" end}
