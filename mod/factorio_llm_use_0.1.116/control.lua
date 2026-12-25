@@ -12,6 +12,7 @@ local research = require("lib.research")
 local railkit = require("lib.railkit")
 local trains = require("lib.trains")
 local markers = require("lib.markers")
+local territory = require("lib.territory")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -22,7 +23,8 @@ local operations = {}
 for _, group in ipairs({agent.operations, world.operations, blueprints.operations,
                          robots.operations, stats.operations, space.operations,
                          resources.operations, belts.operations, logistics.operations, wires.operations, research.operations,
-                         railkit.operations, trains.operations, markers.operations}) do
+                         railkit.operations, trains.operations, markers.operations,
+                         territory.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 -- Several quick operations in one request, in order and in one game tick. Each keeps its own
@@ -53,7 +55,7 @@ operations.batch = function(s, p)
 end
 operations.ping = function(s)
   s.heartbeat = game.tick
-  return {version = "0.1.115", factorio_version = script.active_mods.base,
+  return {version = "0.1.116", factorio_version = script.active_mods.base,
           connected_players = #game.connected_players, capabilities = operations.help(s)}
 end
 operations.help = function()

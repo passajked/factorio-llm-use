@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.116
+Date: 2026-12-25
+  Features:
+    - A tool reports demolishers, the explored land they guard, and how far around a point is safe.
+    - Plans, single placements and cargo pods are refused on guarded land, unless the call allows it.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.115
 Date: 2026-12-25
   Features:

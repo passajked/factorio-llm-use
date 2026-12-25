@@ -104,7 +104,7 @@ local function find(f)
   end
   return out
 end
-surface = object("LuaSurface", {name = "nauvis",
+surface = object("LuaSurface", {name = "nauvis", get_territories = function() return {} end,
   find_entities_filtered = find,
   count_entities_filtered = function(f) return #find(f) end,
   count_tiles_filtered = function() return 0 end,
@@ -186,6 +186,7 @@ class ModLuaTests(unittest.TestCase):
             "railkit",
             "trains",
             "markers",
+            "territory",
         ):
             source = (MOD / "lib" / f"{name}.lua").read_text(encoding="utf-8")
             loader = self.lua.eval("function(n, s) package.preload[n] = assert(load(s, n)) end")
@@ -300,7 +301,7 @@ end
 local function by(id, inv) return function(i) return i == id and inv or nil end end
 nauvis = object_("LuaPlanet", {name = "nauvis"}) vulcanus = object_("LuaPlanet", {name = "vulcanus"})
 nauvis_surface = surface
-landing = object_("LuaSurface", {name = "vulcanus", planet = vulcanus})
+landing = object_("LuaSurface", {name = "vulcanus", planet = vulcanus, get_territories = function() return {} end})
 created_surface = false
 vulcanus_fields = vulcanus
 game.planets = {nauvis = nauvis, vulcanus = object_("LuaPlanet", {name = "vulcanus",
@@ -1034,6 +1035,43 @@ player_force.add_chart_tag = function(surface, spec)
         r = self.call("markers", "map_markers", remove=["a", "b"])
         self.assertEqual((r["removed"], r["failed"][0]["name"]), (["a"], "b"))
         self.assertFalse(r["markers"])
+
+    GUARDED = """
+units = {object_("LuaSegmentedUnit", {valid = true, unit_number = 5, health = 900, max_health = 1000,
+  prototype = {name = "small-demolisher"}, get_body_nodes = function() return {{x = 200, y = 10}} end})}
+land = object_("LuaTerritory", {get_segmented_units = function() return units end,
+  get_chunks = function() return {{x = 5, y = 0}, {x = 6, y = 0}, {x = 12, y = 0}} end})
+rawset(surface, "get_territories", function() return {land} end)
+rawset(surface, "get_territory_for_chunk", function(c) if c.y == 0 and c.x >= 5 then return land end end)"""
+
+    def test_demolisher_report_knows_explored_land_only(self):
+        self.lua.execute(self.GUARDED)
+        box = {"left_top": {"x": 150, "y": 0}, "right_bottom": {"x": 170, "y": 20}}
+        r = self.call("territory", "demolisher_report", surface="nauvis", area=box)
+        row = r["territories"][0]
+        self.assertEqual((row["distance"], row["explored_chunks"]), (160, 2))
+        self.assertEqual(row["explored_bounds"]["right_bottom"]["x"], 224)
+        self.assertEqual(row["demolishers"][0]["head"], {"x": 200, "y": 10})
+        self.assertEqual((r["safe_radius"], r["nearest_unexplored"]), (160, 320))
+        self.assertEqual((r["area"]["verdict"], r["area"]["guarded_chunks"]), ("guarded", 1))
+        box = {"left_top": {"x": 0, "y": 0}, "right_bottom": {"x": 160, "y": 32}}
+        r = self.call("territory", "demolisher_report", surface="nauvis", area=box)
+        self.assertEqual((r["area"]["verdict"], r["area"]["chunks"]), ("free", 5))
+        box = {"left_top": {"x": 300, "y": 40}, "right_bottom": {"x": 340, "y": 50}}
+        r = self.call("territory", "demolisher_report", surface="nauvis", area=box)
+        self.assertEqual(r["area"]["verdict"], "partly_unexplored")
+
+    def test_guarded_land_is_refused_until_allowed_or_cleared(self):
+        self.lua.execute(self.GUARDED)
+        refuse = self.lua.eval(
+            "function(x, yes) require('lib.territory').refuse_at(player_force, surface, {x = x, y = 4}, yes) end"
+        )
+        refuse(159, None)
+        with self.assertRaisesRegex(Exception, "small-demolisher.*allow_demolisher_territory"):
+            refuse(161, None)
+        refuse(161, True)
+        self.lua.execute("units = {}")
+        refuse(161, None)
 
     RESEARCH = """
 defines.inventory.lab_input = 1 helpers = {table_to_json = function() return "do it" end}

@@ -1,5 +1,6 @@
 local world = require("lib.world")
 local robots = require("lib.robots")
+local territory = require("lib.territory")
 local wires = require("lib.wires")
 local M = {operations = {}}
 
@@ -364,6 +365,9 @@ M.operations.plan_apply = function(s, p)
   if plan.status == "applied" then return {plan_id = plan.id, status = "already_applied", created_ghosts = 0} end
   local surface, created = game.surfaces[plan.surface], {}
   local missing, missing_count, uncertain, check_error = {}, 0, false, nil
+  for _, component in ipairs(plan.components) do
+    territory.refuse(game.forces[plan.force], surface, component.bounds, p.allow_demolisher_territory)
+  end
   -- "normal" builds nothing if any piece is blocked. "forced" builds what it can and marks trees
   -- and rocks for robots to remove; it never removes buildings.
   local build_mode = p.clear_nature and defines.build_mode.forced or defines.build_mode.normal

@@ -1,6 +1,7 @@
 -- Rockets, space platforms and cargo, with the same rules a player has: real rockets and cargo
 -- pods, real items, weight limits, and platforms that must be in orbit where cargo moves.
 local world = require("lib.world")
+local territory = require("lib.territory")
 local M = {operations = {}}
 
 local SILO_STATUS, PLATFORM_STATE = {}, {}
@@ -353,6 +354,7 @@ M.operations.drop_from_platform = function(s, p)
   end
   assert(hatch, "All cargo hatches are busy; try again in a few seconds")
   local surface = planet.surface or planet.create_surface()
+  if p.position then territory.refuse_at(force, surface, p.position, p.allow_demolisher_territory) end
 
   local pod = hatch.create_cargo_pod()
   local dropped, boarded = {}, nil

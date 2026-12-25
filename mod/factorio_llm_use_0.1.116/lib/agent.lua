@@ -1,4 +1,5 @@
 local world = require("lib.world")
+local territory = require("lib.territory")
 local M = {operations = {}}
 
 local RESPAWN_TICKS = 600
@@ -314,6 +315,7 @@ M.operations.place_entity = function(s, p)
   local prototype = assert(item.place_result, "Item does not place an entity; use native blueprints for tiles")
   local pos = assert(p.position, "position is required")
   assert(distance(a.position, pos) <= a.build_distance, "Position is outside building reach")
+  territory.refuse_at(a.force, a.surface, pos, p.allow_demolisher_territory)
   local quality = p.quality or "normal"
   local stack = {name = p.item, count = 1, quality = quality}
   assert(a.get_item_count(stack) > 0, "Item is missing from the AI inventory")

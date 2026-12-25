@@ -1,6 +1,6 @@
 # Factorio LLM Use
 
-<img src="mod/factorio_llm_use_0.1.115/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
+<img src="mod/factorio_llm_use_0.1.116/thumbnail.png" alt="AI engineer inside a steel gear" width="144" height="144">
 
 A general Factorio 2.1 toolset for an LLM assistant, using MCP, local RCON and a
 persistent game mod. It operates without desktop input and creates its own AI
@@ -119,6 +119,7 @@ Plans wire their electric poles, and `wire_poles` repairs poles that stand witho
 `request_items` has logistic robots bring items to the AI character.
 `research` shows the research queue with packs and cost, puts a technology first, or takes one out.
 `map_markers` puts named markers on the map and takes its own away again.
+`demolisher_report` shows the land that demolishers guard; building and landing there is refused by default.
 `rail_kit` makes tested blueprints for tracks, junctions, 96-tile city blocks, stations and trains.
 `rail_report` finds gaps, wrong signals and stuck trains; `trains` handles groups and interrupts.
 `read_belt` shows each lane of a belt, traces it to its ends, and names items that block it.

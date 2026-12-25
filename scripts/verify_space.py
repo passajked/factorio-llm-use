@@ -35,12 +35,13 @@ def check_space(mcp, lua, check):
     def ship():
         return next(p for p in status()["platforms"] if p["name"] == SHIP)
 
-    def ready():
+    def ready(silo=silo, where=None, surface="nauvis"):
         """Skip making the parts; the engine still builds and raises the rocket itself."""
+        where = where or nauvis_silo
 
         def read():
             lua(f"""local at={{{silo["x"]},{silo["y"]}}}
-local s=game.surfaces.nauvis.find_entity('rocket-silo',at)
+local s=game.surfaces.{surface}.find_entity('rocket-silo',at)
 if s.rocket_silo_status==defines.rocket_silo_status.building_rocket then
 s.rocket_parts=s.prototype.rocket_parts_required end rcon.print('{{}}')""")
             found = status()["silos"]
@@ -50,7 +51,7 @@ s.rocket_parts=s.prototype.rocket_parts_required end rcon.print('{{}}')""")
         done = mcp.tool("wait_for", condition="rocket_ready", timeout_seconds=5, **where)
         assert done["reason"] == "done", done
 
-    where = {}
+    where = nauvis_silo = {}
 
     def setup():
         made = lua("""local a=remote.call('factorio_llm_use','get_agent') local f=a.force
@@ -326,6 +327,170 @@ rcon.print(helpers.table_to_json(r))"""),
         seen_there = mcp.tool("observe", surface="vulcanus", position=spot, radius=20)
         fact("entities seen there", len(seen_there["entities"]))
 
+    def territories():
+        """Look around on the new planet, then compare the report with the engine's own data."""
+        lua("""local s=game.surfaces.vulcanus
+s.request_to_generate_chunks({0,0},14) s.force_generate_chunk_requests() rcon.print('{}')""")
+        # A server without players explores nothing, so the mod is told what a player would see.
+        seen = lua("""__factorio_llm_use__ local found=0
+for name,module in pairs(package.loaded) do
+if type(module)=='table' and type(module.explored)=='function' then found=found+1
+module.explored=function(_,_,c) return c.x>=-14 and c.x<14 and c.y>=-14 and c.y<14 end end end
+rcon.print(helpers.table_to_json({found=found}))""")
+        assert seen["found"] >= 1, seen
+        report = mcp.tool("demolisher_report", surface="vulcanus")
+        fact(
+            "demolishers",
+            {
+                "safe_radius": report["safe_radius"],
+                "nearest": report.get("nearest_territory"),
+                "unexplored": report.get("nearest_unexplored"),
+                "list": [
+                    [t["distance"], t["explored_chunks"], [d["name"] for d in t["demolishers"]]]
+                    for t in report["territories"]
+                ],
+            },
+        )
+        assert report["territories"], report
+        truth = lua("""local s=game.surfaces.vulcanus
+local best,at,count=1e9,nil,0
+for x=-14,13 do for y=-14,13 do local t=s.get_territory_for_chunk({x,y})
+if t and #t.get_segmented_units()>0 then count=count+1
+local dx=math.max(x*32,0,-(x+1)*32) local dy=math.max(y*32,0,-(y+1)*32)
+local d=math.sqrt(dx*dx+dy*dy) if d<best then best,at=d,{x=x,y=y} end end end end
+rcon.print(helpers.table_to_json({distance=math.floor(best),chunk=at,count=count}))""")
+        fact("engine's own view", truth)
+        assert truth["distance"] == report["nearest_territory"], (truth, report)
+        check("demolisher report matches the engine")
+        x, y = truth["chunk"]["x"] * 32 + 16, truth["chunk"]["y"] * 32 + 16
+        box = {"left_top": {"x": x - 3, "y": y - 3}, "right_bottom": {"x": x + 3, "y": y + 3}}
+        there = mcp.tool("demolisher_report", surface="vulcanus", area=box)["area"]
+        assert there["verdict"] == "guarded", there
+        box = {"left_top": {"x": -20, "y": -20}, "right_bottom": {"x": 20, "y": 20}}
+        near = mcp.tool("demolisher_report", surface="vulcanus", area=box)["area"]
+        fact("start area", near)
+        assert near["verdict"] == "free", near
+        found = mcp.tool(
+            "capture_blueprint",
+            area={"left_top": {"x": 0, "y": 0}, "right_bottom": {"x": 2, "y": 1}},
+            surface="llm-use-space-plan",
+            label="Two",
+        )
+        part = {"ref": found["ref"], "position": {"x": x, "y": y}, "direction": 0}
+        plan = mcp.tool("create_plan", components=[part], surface="vulcanus")
+        for name, arguments in (
+            ("apply_plan", {"plan_id": plan["id"], "mode": "ghosts"}),
+            (
+                "drop_from_platform",
+                {
+                    "platform": SHIP,
+                    "items": [{"name": "iron-plate", "count": 5}],
+                    "position": {"x": x, "y": y},
+                },
+            ),
+        ):
+            try:
+                mcp.tool(name, **arguments)
+                raise AssertionError(name + " was accepted on guarded land")
+            except RuntimeError as exc:
+                assert "territory of a demolisher" in str(exc), str(exc)
+        check("building and landing on guarded land are refused")
+
+    def exact_drop():
+        spot = lua("""local s=game.surfaces.vulcanus
+local q=s.find_non_colliding_position('steel-chest',{24,-24},40,1)
+rcon.print(helpers.table_to_json({x=math.floor(q.x)+0.5,y=math.floor(q.y)+0.5}))""")
+        mcp.tool(
+            "drop_from_platform",
+            platform=SHIP,
+            items=[{"name": "iron-plate", "count": 37}],
+            position=spot,
+            exact=True,
+        )
+        landed = wait(
+            lambda: lua("""local r={} for _,e in pairs(game.surfaces.vulcanus.find_entities()) do
+local n=0 pcall(function() n=e.get_item_count('iron-plate') end)
+if n==37 and e.type~='cargo-pod' then r[#r+1]={name=e.name,position=e.position} end end
+rcon.print(helpers.table_to_json({list=r}))""")["list"],
+            bool,
+            60,
+            "the exact drop",
+        )
+        fact("exact drop", {"asked": spot, "landed": landed})
+        got = landed[0]["position"]
+        assert abs(got["x"] - spot["x"]) <= 2 and abs(got["y"] - spot["y"]) <= 2, landed
+        check("an exact drop lands where it was sent")
+
+    def follow(goal, seconds=60):
+        seen, deadline = [], time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            agent = status(brief=True)["agent"]
+            short = {k: agent.get(k) for k in ("alive", "surface", "inside")}
+            if not seen or seen[-1] != short:
+                seen.append(short)
+            if goal(short):
+                return seen
+            time.sleep(0.25)
+        raise AssertionError(f"The character did not arrive: {json.dumps(seen)[:500]}")
+
+    def way_home():
+        """From a silo on Vulcanus to the platform, and from there down to Nauvis."""
+        made = lua("""local a=remote.call('factorio_llm_use','get_agent') local s=a.surface
+local p=assert(s.find_non_colliding_position('rocket-silo',a.position,200,1),'no room')
+local function make(n,x,y) return assert(s.create_entity{name=n,position={x,y},force=a.force},n) end
+local silo=make('rocket-silo',p.x,p.y)
+local function near(n,dx,dy) local q=s.find_non_colliding_position(n,{p.x+dx,p.y+dy},12,0.5)
+return make(n,assert(q,n).x,q.y) end
+near('electric-energy-interface',7,-3) near('substation',6,0)
+a.teleport(assert(s.find_non_colliding_position('character',{p.x,p.y+6},10,0.5)))
+a.get_main_inventory().clear()
+rcon.print(helpers.table_to_json({unit_number=silo.unit_number,x=p.x,y=p.y,surface=s.name}))""")
+        fact("silo on vulcanus", made)
+        assert made["surface"] == "vulcanus", made
+        there = {
+            "name": "rocket-silo",
+            "position": {"x": made["x"], "y": made["y"]},
+            "surface": "vulcanus",
+        }
+        ready(made, there, "vulcanus")
+        sent = mcp.tool("launch_rocket", platform=SHIP, board=True, **there)
+        assert sent["passenger"], sent
+        deck = ship()["surface"]
+        fact(
+            "from vulcanus to the platform",
+            follow(lambda a: a["alive"] and a["surface"] == deck and a["inside"] != "cargo_pod"),
+        )
+        check("the AI character gets from Vulcanus back to its platform")
+        lua(f"""for _,p in pairs(game.forces.player.platforms) do
+if p.name=='{SHIP}' then p.paused=true p.space_location='nauvis' end end rcon.print('{{}}')""")
+        mcp.tool("drop_from_platform", platform=SHIP, agent=True, position={"x": 0, "y": 0})
+        fact(
+            "from the platform to nauvis",
+            follow(lambda a: a["alive"] and a["surface"] == "nauvis" and not a["inside"]),
+        )
+        spot = mcp.tool("get_agent_status")["position"]
+        walked = mcp.tool(
+            "move_to", x=spot["x"] + 2, y=spot["y"], within=1.5, timeout=20, wait_seconds=15
+        )
+        assert walked["status"]["status"] == "succeeded", walked
+        check("the AI character comes home to Nauvis and walks there")
+
+    def death_far_away():
+        before = lua("""local a=remote.call('factorio_llm_use','get_agent')
+local s=game.surfaces.vulcanus
+assert(a.teleport(s.find_non_colliding_position('character',{0,0},60,0.5),s))
+a.insert{name='iron-plate',count=7}
+local r={unit_number=a.unit_number,surface=a.surface.name} a.die()
+rcon.print(helpers.table_to_json(r))""")
+        fact("dies on", before)
+        back = follow(lambda a: a["alive"] and a["surface"] == "nauvis")
+        after = mcp.tool("get_agent_status")
+        fact("back after death", {"seen": back, "last_death": after.get("last_death")})
+        assert after["unit_number"] != before["unit_number"], after
+        assert after["last_death"]["surface"] == "vulcanus", after
+        assert after["last_death"]["items_in_body"][0]["count"] == 7, after
+        check("after dying on Vulcanus the AI character returns to Nauvis, its items stay there")
+
     try:
         for part in (
             setup,
@@ -336,6 +501,10 @@ rcon.print(helpers.table_to_json(r))"""),
             ride_up,
             at_vulcanus,
             ride_down,
+            territories,
+            exact_drop,
+            way_home,
+            death_far_away,
         ):
             try:
                 part()

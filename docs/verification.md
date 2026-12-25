@@ -99,7 +99,13 @@ walking away during a delivery were not tried.
 
 Death and return (0.1.109) ran in the headless engine: a killed character came back after ten
 seconds, reports kept working meanwhile, and mining the body returned every item. A death while
-travelling or on another planet was only tried against the stand-in.
+travelling was only tried against the stand-in.
+
+Vulcanus (0.1.116) in the headless engine: an exact drop landed on its spot, the AI character rode
+a rocket from a silo there back to the platform and landed on Nauvis, and after dying on Vulcanus
+it returned to Nauvis while its items stayed in the body. The platform was moved between the planets
+by the test, not flown. The demolisher report matched the engine's own territories. That server has
+no player, so the test stood in for explored land; the real map check runs only in a normal game.
 
 Pole wiring (0.1.110) ran in the headless engine. Poles from blueprint text without wires came up
 unconnected, which reproduces the fault. They were connected afterwards, wires given to ghosts were

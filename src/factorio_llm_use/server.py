@@ -396,10 +396,12 @@ def create_server(bridge: Bridge) -> MCPServer:
         direction: int = 0,
         quality: str = "normal",
         underground_type: Literal["input", "output"] | None = None,
+        allow_demolisher_territory: bool = False,
     ) -> str:
         """Build any item.place_result prototype from the AI inventory within normal reach.
 
         There is no entity whitelist. The engine checks collisions and placement rules.
+        Land guarded by a demolisher is refused, unless the player decided to build there.
         For complete layouts, tiles, wires and settings, use native blueprint plans.
         """
         return await invoke("place_entity", locals_to_params(locals()))
@@ -514,6 +516,23 @@ def create_server(bridge: Bridge) -> MCPServer:
         remove takes names, remove_all takes away all of ours.
         """
         return await invoke("map_markers", locals_to_params(locals()))
+
+    @server.tool()
+    async def demolisher_report(
+        surface: str | None = None,
+        position: dict[str, float] | None = None,
+        area: dict[str, Any] | None = None,
+        force: str = "player",
+    ) -> str:
+        """Show demolishers, the land they guard, and how far around a point it is safe to build.
+
+        Demolishers live on Vulcanus and destroy buildings in their territory. Only explored land
+        is known. territories lists each guarded one, nearest first, with its explored bounds and
+        its distance from position (default 0, 0). safe_radius is the distance to the nearest
+        guarded or unexplored land. area adds a verdict for a building site: guarded, free, or
+        partly_unexplored. Once its demolishers are dead, a territory is no longer listed.
+        """
+        return await invoke("demolisher_report", locals_to_params(locals()))
 
     @server.tool()
     async def trains(
@@ -683,7 +702,12 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("plan_preview", locals_to_params(locals()))
 
     @server.tool()
-    async def apply_plan(plan_id: str, mode: Literal["ghosts"], clear_nature: bool = False) -> str:
+    async def apply_plan(
+        plan_id: str,
+        mode: Literal["ghosts"],
+        clear_nature: bool = False,
+        allow_demolisher_territory: bool = False,
+    ) -> str:
         """Place a plan as native ghosts. Supplied construction robots can build them immediately.
 
         Use only when the assigned task authorizes placing ghosts. Real construction uses the
@@ -694,6 +718,8 @@ def create_server(bridge: Bridge) -> MCPServer:
         not_placed_count and not_placed: they list pieces that got no ghost, and why.
         New electric poles are wired to each other and to poles in reach. power tells the wires
         added; a warning there means that some of them reach no powered pole.
+        Land guarded by a demolisher is refused; see demolisher_report. Set
+        allow_demolisher_territory only if the player decided to build there.
         """
         return await invoke("plan_apply", locals_to_params(locals()))
 
@@ -976,6 +1002,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         agent: bool = False,
         position: dict[str, float] | None = None,
         exact: bool = False,
+        allow_demolisher_territory: bool = False,
     ) -> str:
         """Send one cargo pod from a platform down to the planet below it.
 
@@ -983,6 +1010,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         what stayed. agent=true sends the AI character down as well. Without a position the pod
         goes to a landing pad if there is one. Use only when the assigned task calls for it.
         Regular deliveries are better set up with set_cargo_requests on a landing pad.
+        A position on explored land that a demolisher guards is refused; see demolisher_report.
         """
         return await invoke("drop_from_platform", locals_to_params(locals()))
 
